@@ -4,8 +4,9 @@ judge.py REPORTS ACCEPTED SOURCE...
 
 SOURCE names the reports in REPORTS to judge: semgrep (semgrep.json),
 trivy-image (trivy-image.json), trivy-system (trivy-system.json), testssl
-(every testssl-*.json, its findings from MEDIUM up) or zap (every
-zap-*.json, each alert at each address it was raised at). Prints one line
+(every testssl-*.json, its findings from MEDIUM up), zap (every zap-*.json,
+each alert at each address it was raised at), nuclei (every nuclei-*.jsonl)
+or nikto (every nikto-*.json). Prints one line
 per finding: accepted, with the reason, or not accepted. Exits 1 when a
 finding is not accepted or a named source has no report, since a scan that
 wrote nothing has not shown there is nothing.
@@ -17,8 +18,11 @@ path and line. A trivy id is the vulnerability's id or the secret's rule, and
 where is searched in the target, package path, package and installed version
 of a vulnerability, or the target and line of a secret. A testssl id is its
 finding's id, and where is ":" and the port. A ZAP id is the alert's plugin
-id, and where is the method and address. An accepted line no finding
-matched is reported, so the list can lose it.
+id, and where is the method and address. A nuclei id is the template's id,
+with ":" and the matcher's name when it has one, and where is the address it
+matched at. A nikto id is its item's id, and where is the method, ":" and the
+port, and the path. An accepted line no finding matched is reported, so the
+list can lose it.
 """
 
 import glob
@@ -47,6 +51,11 @@ def accepted_list(path):
 def read_json(path):
     with open(path, encoding="utf-8") as stream:
         return json.load(stream)
+
+
+def read_jsonl(path):
+    with open(path, encoding="utf-8") as lines:
+        return [json.loads(line) for line in lines if line.strip()]
 
 
 def semgrep_findings(data):
@@ -88,12 +97,32 @@ def zap_findings(data):
                        alert.get("alert", ""), where)
 
 
+def nuclei_findings(data):
+    for result in data:
+        info = result.get("info", {})
+        ident = result.get("template-id", "")
+        if result.get("matcher-name"):
+            ident += ":" + result["matcher-name"]
+        extracted = ",".join(result.get("extracted-results") or [])
+        name = info.get("name", "") + (f" [{extracted}]" if extracted else "")
+        yield ("nuclei", ident, info.get("severity", ""), name, result.get("matched-at", ""))
+
+
+def nikto_findings(data):
+    for host in data if isinstance(data, list) else [data]:
+        for item in host.get("vulnerabilities", []):
+            where = f"{item.get('method', '')} :{host.get('port', '')}{item.get('url', '')}".strip()
+            yield ("nikto", str(item.get("id", "")), "", item.get("msg", ""), where)
+
+
 SOURCES = {
-    "semgrep": ("semgrep", "semgrep.json", semgrep_findings),
-    "trivy-image": ("trivy", "trivy-image.json", trivy_findings),
-    "trivy-system": ("trivy", "trivy-system.json", trivy_findings),
-    "testssl": ("testssl", "testssl-*.json", testssl_findings),
-    "zap": ("zap", "zap-*.json", zap_findings),
+    "semgrep": ("semgrep", "semgrep.json", semgrep_findings, read_json),
+    "trivy-image": ("trivy", "trivy-image.json", trivy_findings, read_json),
+    "trivy-system": ("trivy", "trivy-system.json", trivy_findings, read_json),
+    "testssl": ("testssl", "testssl-*.json", testssl_findings, read_json),
+    "zap": ("zap", "zap-*.json", zap_findings, read_json),
+    "nuclei": ("nuclei", "nuclei-*.jsonl", nuclei_findings, read_jsonl),
+    "nikto": ("nikto", "nikto-*.json", nikto_findings, read_json),
 }
 
 
@@ -105,12 +134,12 @@ def main():
     missing = []
     findings = {}
     for source in sources:
-        _, pattern, reader = SOURCES[source]
+        _, pattern, reader, load = SOURCES[source]
         paths = sorted(glob.glob(os.path.join(reports, pattern)))
         if not paths:
             missing.append(os.path.join(reports, pattern))
         for path in paths:
-            for finding in reader(read_json(path)):
+            for finding in reader(load(path)):
                 findings[finding] = findings.get(finding, 0) + 1
     refused = 0
     for (tool, ident, severity, name, where), count in findings.items():
