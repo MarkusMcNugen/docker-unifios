@@ -723,6 +723,26 @@ fn install_manager(appdata: &Path) -> Result<()> {
     symlink(MANAGER_UNIT, wants).context(|| format!("enable {MANAGER_UNIT}"))
 }
 
+const RELAY_UNIT: &str = "/etc/systemd/system/unifios-discovery-relay.service";
+const RELAY_WANTS: &str =
+    "/etc/systemd/system/multi-user.target.wants/unifios-discovery-relay.service";
+
+/// Installs and enables the device discovery relay's systemd service.
+fn install_relay() -> Result<()> {
+    let unit = format!(
+        "[Unit]\nDescription=Device discovery relay for docker-unifios\n\n\
+         [Service]\nExecStart={OWN_DIR}/unifios relay\nRestart=always\nRestartSec=5\n\n\
+         [Install]\nWantedBy=multi-user.target\n"
+    );
+    fs::write(RELAY_UNIT, unit).context(|| format!("write {RELAY_UNIT}"))?;
+    let wants = Path::new(RELAY_WANTS);
+    if let Some(parent) = wants.parent() {
+        fs::create_dir_all(parent).context(|| format!("create {}", parent.display()))?;
+    }
+    remove_any(wants)?;
+    symlink(RELAY_UNIT, wants).context(|| format!("enable {RELAY_UNIT}"))
+}
+
 fn major_of(version: &str) -> Result<u32> {
     let major = version
         .split('.')
@@ -792,6 +812,7 @@ pub fn run() -> Result<Infallible> {
     set_machine_id(&machine_id(&uuid))?;
     guard_network()?;
     install_manager(&appdata)?;
+    install_relay()?;
     record_last_run(&last_run, &installed.version)?;
 
     let platform = catalog::platform()?;

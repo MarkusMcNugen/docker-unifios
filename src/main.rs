@@ -13,6 +13,7 @@ mod firewall;
 mod layout;
 mod manager;
 mod oci;
+mod relay;
 mod system;
 mod ucp4;
 mod unpack;
@@ -90,9 +91,10 @@ fn main() -> ExitCode {
         Some("manager") => boot::appdata()
             .and_then(manager::run)
             .map(|never| match never {}),
+        Some("relay") => relay::run().map(|never| match never {}),
         Some("verify") => verify(&args[1..]),
         Some(other) => Err(Error::new(format!(
-            "unknown command {other}; commands: boot, manager, verify"
+            "unknown command {other}; commands: boot, manager, relay, verify"
         ))),
     };
     match result {

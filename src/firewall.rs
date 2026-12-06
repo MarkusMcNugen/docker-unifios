@@ -28,8 +28,9 @@ const CHAIN: &str = "input";
 const IPPROTO_ICMPV6: u8 = 58;
 /// The web interface, open beside portmap.json's ports.
 const ALWAYS_TCP: [u16; 2] = [80, 443];
-/// Device discovery, open beside portmap.json's ports.
-const ALWAYS_UDP: [u16; 1] = [10001];
+/// Device discovery, and the relay that carries it on Docker's bridge,
+/// open beside portmap.json's ports.
+const ALWAYS_UDP: [u16; 2] = [10001, crate::relay::PORT];
 
 /// The inbound ports the table opens.
 #[derive(Debug, Default, PartialEq)]
@@ -301,7 +302,7 @@ mod tests {
         );
         assert_eq!(
             open.udp.into_iter().collect::<Vec<_>>(),
-            [3478, 10001, 10003]
+            [3478, 10001, 10002, 10003]
         );
         assert!(allowed(PORTMAP, true).unwrap().tcp.contains(&8443));
     }
