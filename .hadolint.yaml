@@ -1,0 +1,5 @@
+ignored:
+  # The packages are the build stage's tools and never reach the image,
+  # which is FROM scratch; Alpine removes superseded package versions from
+  # its mirrors, so pinned versions would break the build.
+  - DL3018

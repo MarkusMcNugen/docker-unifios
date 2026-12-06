@@ -32,7 +32,7 @@ echo "INFO source $(sha256sum "$TARBALL")"
 failed=0
 
 # check NAME COMMAND...: runs COMMAND, printing its result and, when it
-# fails, the first 60 lines it wrote.
+# fails, every line it wrote.
 check() {
     name=$1
     shift
@@ -40,12 +40,16 @@ check() {
         echo "CHECK $name ok"
     else
         echo "CHECK $name FAILED"
-        head -n 60 "$WORK/$name.log" | sed 's/^/  /'
+        sed 's/^/  /' "$WORK/$name.log"
         failed=1
     fi
 }
 
-check hadolint "$ENGINE" run --rm -i "$HADOLINT" hadolint - <"$WORK/src/Dockerfile"
+for image in "$HADOLINT" "$SHELLCHECK" "$SEMGREP"; do
+    "$ENGINE" pull -q "$image" >/dev/null || { echo "CHECK pull FAILED: $image"; exit 1; }
+done
+
+check hadolint "$ENGINE" run --rm -v "$WORK/src:/src:ro" -w /src "$HADOLINT" hadolint Dockerfile
 
 set --
 while IFS= read -r script; do
