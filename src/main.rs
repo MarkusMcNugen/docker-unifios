@@ -2,6 +2,8 @@
 //! UniFi OS Server. `unifios boot`, the default, installs the chosen build
 //! from Ubiquiti's own installer and starts it. `unifios manager` is the UOS
 //! Server Manager UniFi Core talks to, run by systemd inside the container.
+//! `unifios relay` passes device discovery arriving on udp 10002 on to UniFi
+//! OS's listeners on udp 10001, also run by systemd.
 //! `unifios verify INSTALLER WORKDIR` checks an installer's archive, its
 //! CRCs and every image blob's digest without installing anything.
 
