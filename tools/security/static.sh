@@ -1,0 +1,62 @@
+#!/bin/sh
+# Static checks of the docker-unifios source in SOURCE.tar.gz, each scanner
+# run from an image pinned by digest: hadolint on the Dockerfile, shellcheck
+# on every shell script, and semgrep's Rust, secrets and security-audit rules
+# on the whole tree. Each check prints `CHECK <name> ok` or
+# `CHECK <name> FAILED` with the scanner's own lines, and the closing
+# `RESULT rc=0` means every check passed. The work folder is removed on
+# every exit path.
+#
+# usage: sh static.sh SOURCE.tar.gz
+# ENGINE is podman (default) or docker; WORK_BASE is the folder the work
+# folder is made in (default /data).
+set -u
+TARBALL=${1:?usage: sh static.sh SOURCE.tar.gz}
+ENGINE=${ENGINE:-podman}
+WORK=${WORK_BASE:-/data}/unifios-static-$$
+HADOLINT=docker.io/hadolint/hadolint:v2.15.1@sha256:32dac94127fd60b7b7e3fbfc65e1383b9b5e25c9bfd7b8536de7a539fe68a12d
+SHELLCHECK=docker.io/koalaman/shellcheck:v0.11.0@sha256:61862eba1fcf09a484ebcc6feea46f1782532571a34ed51fedf90dd25f925a8d
+SEMGREP=docker.io/semgrep/semgrep:1.187.0@sha256:0c8dfa7aa1ca8c50233ec9110e8cd88d139dedd603d56507493f74c6f4b3e062
+
+case $ENGINE in podman | docker) ;; *) echo "ENGINE is podman or docker" >&2; exit 2 ;; esac
+
+cleanup() {
+    rm -rf "$WORK" 2>/dev/null
+    echo "cleanup done"
+}
+trap cleanup EXIT
+trap 'exit 130' INT TERM
+
+mkdir -p "$WORK/src" && tar -xzf "$TARBALL" -C "$WORK/src" || exit 1
+echo "INFO source $(sha256sum "$TARBALL")"
+failed=0
+
+# check NAME COMMAND...: runs COMMAND, printing its result and, when it
+# fails, the first 60 lines it wrote.
+check() {
+    name=$1
+    shift
+    if "$@" >"$WORK/$name.log" 2>&1; then
+        echo "CHECK $name ok"
+    else
+        echo "CHECK $name FAILED"
+        head -n 60 "$WORK/$name.log" | sed 's/^/  /'
+        failed=1
+    fi
+}
+
+check hadolint "$ENGINE" run --rm -i "$HADOLINT" hadolint - <"$WORK/src/Dockerfile"
+
+set --
+while IFS= read -r script; do
+    if [ -n "$script" ]; then set -- "$@" "$script"; fi
+done <<EOF
+$(cd "$WORK/src" && find . -name '*.sh' -type f | sort)
+EOF
+echo "INFO shell scripts: $*"
+check shellcheck "$ENGINE" run --rm -v "$WORK/src:/src:ro" -w /src "$SHELLCHECK" "$@"
+
+check semgrep "$ENGINE" run --rm -v "$WORK/src:/src:ro" -w /src "$SEMGREP" \
+    semgrep scan --metrics=off --error --config p/rust --config p/secrets --config p/security-audit /src
+
+echo "RESULT rc=$failed"
