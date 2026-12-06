@@ -3,7 +3,7 @@ title: Environment Variables
 weight: 1
 ---
 
-Every variable the container reads. All are optional. An empty value counts as unset, and spaces around a value are dropped. A value the image does not accept stops the container with a message naming the variable.
+Every variable the container reads. All are optional. An empty value counts as unset, and spaces around a value are dropped. A value the image does not accept stops the container with a message naming the variable, before anything is changed.
 
 | Variable | Default | Accepted values | Effect |
 |---|---|---|---|

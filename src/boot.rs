@@ -48,9 +48,21 @@ fn setting(name: &str) -> Result<Option<String>> {
     }
 }
 
-/// A true-or-false setting, `default` when unset.
-fn flag(name: &str, default: bool) -> Result<bool> {
-    match setting(name)? {
+/// The true-or-false settings, each with its default.
+const FIREWALL: (&str, bool) = ("UNIFIOS_FIREWALL", true);
+const ALLOW_8443: (&str, bool) = ("UNIFIOS_ALLOW_8443", false);
+const ALLOW_DOWNGRADE: (&str, bool) = ("UNIFIOS_ALLOW_DOWNGRADE", false);
+const MANAGER: (&str, bool) = ("UNIFIOS_MANAGER", true);
+const FLAGS: [(&str, bool); 4] = [FIREWALL, ALLOW_8443, ALLOW_DOWNGRADE, MANAGER];
+
+/// A true-or-false setting, its default when unset.
+fn flag((name, default): (&str, bool)) -> Result<bool> {
+    parse_flag(name, setting(name)?.as_deref(), default)
+}
+
+/// `value` read as true or false in any case, `default` when it is None.
+fn parse_flag(name: &str, value: Option<&str>, default: bool) -> Result<bool> {
+    match value {
         None => Ok(default),
         Some(value) if value.eq_ignore_ascii_case("true") => Ok(true),
         Some(value) if value.eq_ignore_ascii_case("false") => Ok(false),
@@ -194,6 +206,43 @@ fn version_in_url(url: &str) -> Option<String> {
         .map(str::to_string)
 }
 
+/// Refuses a UOS_UUID that is not a version 5 UUID written as 32 hexadecimal
+/// digits in groups of 8, 4, 4, 4 and 12.
+fn check_uuid(given: &str) -> Result<()> {
+    let bytes = given.as_bytes();
+    let shaped = bytes.len() == 36
+        && bytes.iter().enumerate().all(|(index, byte)| {
+            if matches!(index, 8 | 13 | 18 | 23) {
+                *byte == b'-'
+            } else {
+                byte.is_ascii_hexdigit()
+            }
+        })
+        && bytes[14] == b'5';
+    if shaped {
+        Ok(())
+    } else {
+        Err(Error::new(format!(
+            "UOS_UUID {given} is not a version 5 UUID"
+        )))
+    }
+}
+
+/// Checks every setting the start reads beside the build's, so that a value
+/// the image does not accept stops the container before anything changes.
+fn check_settings() -> Result<()> {
+    for (name, default) in FLAGS {
+        parse_flag(name, setting(name)?.as_deref(), default)?;
+    }
+    if let Some(address) = setting("UOS_SYSTEM_IP")? {
+        check_host(&address)?;
+    }
+    if let Some(given) = setting("UOS_UUID")? {
+        check_uuid(&given)?;
+    }
+    Ok(())
+}
+
 /// The UOS_UUID this install keeps: the one Ubiquiti's entrypoint saved in
 /// /data/uos_uuid, else UOS_UUID from the settings, else a new version 5
 /// UUID, the version UniFi Network requires.
@@ -209,11 +258,7 @@ fn uos_uuid() -> Result<String> {
         Err(error) => return Err(Error::new(format!("/data/uos_uuid: {error}"))),
     }
     if let Some(given) = setting("UOS_UUID")? {
-        if given.len() != 36 || given.as_bytes().get(14) != Some(&b'5') {
-            return Err(Error::new(format!(
-                "UOS_UUID {given} is not a version 5 UUID"
-            )));
-        }
+        check_uuid(&given)?;
         return Ok(given.to_ascii_lowercase());
     }
     let mut name = [0u8; 32];
@@ -234,17 +279,24 @@ fn user_ids(user: &str) -> Result<(u32, u32)> {
     Err(Error::new(format!("/etc/passwd has no user {user}")))
 }
 
-/// Tells UniFi Network the address devices reach it at, as its
-/// system_ip property.
-fn set_system_ip(major: u32, address: &str) -> Result<()> {
-    if !address
+/// Refuses a UOS_SYSTEM_IP that is not a host name or an address.
+fn check_host(address: &str) -> Result<()> {
+    if address
         .bytes()
         .all(|b| b.is_ascii_alphanumeric() || b".-:".contains(&b))
     {
-        return Err(Error::new(format!(
+        Ok(())
+    } else {
+        Err(Error::new(format!(
             "UOS_SYSTEM_IP {address:?} is not a host name or address"
-        )));
+        )))
     }
+}
+
+/// Tells UniFi Network the address devices reach it at, as its
+/// system_ip property.
+fn set_system_ip(major: u32, address: &str) -> Result<()> {
+    check_host(address)?;
     let dir = if major >= 6 {
         Path::new("/data/unifi/data")
     } else {
@@ -517,7 +569,7 @@ fn record_last_run(record: &Path, version: &str) -> Result<()> {
 /// unless UNIFIOS_FIREWALL is false or the network namespace is shared.
 /// tcp 8443 opens when UNIFIOS_ALLOW_8443 is true.
 fn guard_network() -> Result<()> {
-    if !flag("UNIFIOS_FIREWALL", true)? {
+    if !flag(FIREWALL)? {
         log("UNIFIOS_FIREWALL is false, so no firewall rules are written");
         return Ok(());
     }
@@ -529,7 +581,7 @@ fn guard_network() -> Result<()> {
     }
     let path = Path::new(STATE_DIR).join("portmap.json");
     let portmap = fs::read(&path).context(|| format!("read {}", path.display()))?;
-    let allowed = firewall::allowed(&portmap, flag("UNIFIOS_ALLOW_8443", false)?)?;
+    let allowed = firewall::allowed(&portmap, flag(ALLOW_8443)?)?;
     firewall::apply(&allowed).map_err(|error| {
         Error::new(format!(
             "{error}; UNIFIOS_FIREWALL=false starts UniFi OS without the firewall"
@@ -686,7 +738,7 @@ const MANAGER_WANTS: &str = "/etc/systemd/system/multi-user.target.wants/unifios
 /// Installs and enables the UOS Server Manager's systemd service, or removes
 /// it when UNIFIOS_MANAGER is false.
 fn install_manager(appdata: &Path) -> Result<()> {
-    if !flag("UNIFIOS_MANAGER", true)? {
+    if !flag(MANAGER)? {
         remove_any(Path::new(MANAGER_WANTS))?;
         remove_any(Path::new(MANAGER_UNIT))?;
         log("UNIFIOS_MANAGER is false, so the UOS Server Manager does not run");
@@ -754,14 +806,7 @@ fn major_of(version: &str) -> Result<u32> {
 }
 
 pub fn run() -> Result<Infallible> {
-    let mounts = Mounts::read()?;
-    let mode = system::prepare_cgroups(&mounts)?;
-    log(&format!(
-        "cgroup tree ready in the {mode:?} namespace; SYS_ADMIN is dropped"
-    ));
-
-    let appdata = appdata()?;
-    apply_reset(&appdata, &mounts)?;
+    check_settings()?;
     let mut build = catalog::choose(
         setting("UOS_VERSION")?.as_deref(),
         setting("UOS_INSTALLER_URL")?.as_deref(),
@@ -770,7 +815,7 @@ pub fn run() -> Result<Infallible> {
     )?;
     if build.version == "given by address" {
         build.version = version_in_url(&build.url).ok_or_else(|| {
-            Error::new("the installer's file name holds no version; give UOS_VERSION beside UOS_INSTALLER_URL")
+            Error::new("the installer's file name holds no version; give an exact UOS_VERSION beside UOS_INSTALLER_URL")
         })?;
     }
     if build.channel == "given by address"
@@ -780,14 +825,19 @@ pub fn run() -> Result<Infallible> {
             "warning: {reason}; installing it because UOS_INSTALLER_URL names it"
         ));
     }
+
+    let mounts = Mounts::read()?;
+    let mode = system::prepare_cgroups(&mounts)?;
+    log(&format!(
+        "cgroup tree ready in the {mode:?} namespace; SYS_ADMIN is dropped"
+    ));
+
+    let appdata = appdata()?;
+    apply_reset(&appdata, &mounts)?;
     use_requested_build(&appdata, &mut build)?;
 
     let last_run = last_run_path(&appdata, &mounts);
-    check_downgrade(
-        &last_run,
-        &build.version,
-        flag("UNIFIOS_ALLOW_DOWNGRADE", false)?,
-    )?;
+    check_downgrade(&last_run, &build.version, flag(ALLOW_DOWNGRADE)?)?;
 
     let marker = read_marker()?;
     let installed = match marker {
@@ -905,6 +955,34 @@ mod tests {
         assert_eq!(utc_stamp(0).unwrap(), "19700101-000000");
         assert_eq!(utc_stamp(1_733_469_600).unwrap(), "20241206-072000");
         assert_eq!(utc_stamp(951_782_400).unwrap(), "20000229-000000");
+    }
+
+    #[test]
+    fn reads_true_or_false_in_any_case() {
+        assert!(parse_flag("X", Some("True"), false).unwrap());
+        assert!(!parse_flag("X", Some("FALSE"), true).unwrap());
+        assert!(parse_flag("X", None, true).unwrap());
+        assert!(!parse_flag("X", None, false).unwrap());
+        assert!(parse_flag("X", Some("yes"), false).is_err());
+    }
+
+    #[test]
+    fn takes_a_host_name_or_an_address_as_the_system_ip() {
+        check_host("192.168.1.10").unwrap();
+        check_host("unifi.example.lan").unwrap();
+        check_host("fd00::10").unwrap();
+        assert!(check_host("10.0.0.1;reboot").is_err());
+        assert!(check_host("10.0.0.1 10.0.0.2").is_err());
+    }
+
+    #[test]
+    fn takes_only_a_version_5_uuid() {
+        check_uuid("0f5b0c4e-3a4b-5c6d-8e9f-0123456789ab").unwrap();
+        check_uuid("0F5B0C4E-3A4B-5C6D-8E9F-0123456789AB").unwrap();
+        assert!(check_uuid("0f5b0c4e-3a4b-4c6d-8e9f-0123456789ab").is_err());
+        assert!(check_uuid("0f5b0c4e-3a4b-5c6d-8e9f-0123456789a").is_err());
+        assert!(check_uuid("0f5b0c4e+3a4b-5c6d-8e9f-0123456789ab").is_err());
+        assert!(check_uuid("0f5b0c4e-3a4b-5c6d-8e9f-0123456789ag").is_err());
     }
 
     #[test]
