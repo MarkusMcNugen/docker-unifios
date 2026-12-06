@@ -2,13 +2,14 @@
 # First-boot test of the docker-unifios image: build the image, start it
 # with NET_ADMIN, NET_RAW and appdata at /unifios, its cgroup tree as
 # CGROUP_MODE below sets up, wait for the unpack and for systemd, then check
-# UniFi OS's health, its listening sockets and systemd's bounding set, a
-# restart that must not unpack again, a recreate that must reuse the cached
-# installer, a marker naming another build that must clean the root, a
-# tampered cached installer that must be refused and fetched again, and a
-# recreate with UOS_VERSION 6.0.21. Prints PASS, FAIL and INFO lines; the container, the
-# image and the work folder are removed on every exit path. A wait that
-# passes its bound is a FAIL: 1800 s for the first unpack, 900 s for systemd.
+# systemd's bounding set, that Debian's daily apt timers are masked, UniFi
+# OS's health and its listening sockets, a restart that must not unpack
+# again, a recreate that must reuse the cached installer, a marker naming
+# another build that must clean the root, a tampered cached installer that
+# must be refused and fetched again, and a recreate with UOS_VERSION 6.0.21.
+# Prints PASS, FAIL and INFO lines; the container, the image and the work
+# folder are removed on every exit path. A wait that passes its bound is a
+# FAIL: 1800 s for the first unpack, 900 s for systemd.
 #
 # usage: sh first-boot.sh SOURCE.tar.gz [UOS_VERSION]
 # ENGINE is podman (default) or docker; WORK_BASE is the folder the work
@@ -107,6 +108,11 @@ if [ -n "$capbnd" ] && [ $(((0x$capbnd >> 21) & 1)) -eq 0 ]; then
 else
     result FAIL "systemd runs without SYS_ADMIN" "CapBnd ${capbnd:-unreadable}"
 fi
+masked=$("$ENGINE" exec "$NAME" systemctl is-enabled apt-daily.timer apt-daily-upgrade.timer 2>/dev/null | tr '\n' ' ')
+case $masked in
+    "masked masked ") result PASS "Debian's daily apt timers are masked" "$masked" ;;
+    *) result FAIL "Debian's daily apt timers are masked" "${masked:-no answer}" ;;
+esac
 ping=""
 waited=0
 while [ "$waited" -lt 600 ]; do
