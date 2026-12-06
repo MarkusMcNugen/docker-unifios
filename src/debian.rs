@@ -22,6 +22,9 @@ const SNAPSHOT: &str = include_str!("../catalog/debian.json");
 /// The script dpkg and apt ask before starting a service; exit status 101
 /// refuses every start, since nothing may start before systemd does.
 const POLICY: &str = "/usr/sbin/policy-rc.d";
+/// The PATH dpkg and apt-get run with: dpkg refuses to work unless it finds
+/// ldconfig and start-stop-daemon, which live in the sbin folders.
+const SYSTEM_PATH: &str = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
 /// Debian's archives on deb.debian.org, each with its name on
 /// snapshot.debian.org.
 const ARCHIVES: [(&str, &str); 2] = [
@@ -162,17 +165,24 @@ pub fn install_tested(updates: &[Update], cache: &Path) -> Result<()> {
         ));
         return Ok(());
     }
-    let status = without_service_starts(|| {
+    let output = without_service_starts(|| {
         Command::new("dpkg")
             .args(["--install", "--force-confold"])
             .args(&files)
             .env("DEBIAN_FRONTEND", "noninteractive")
-            .status()
+            .env("PATH", SYSTEM_PATH)
+            .output()
     })?
     .context(|| "run dpkg".to_string())?;
-    if !status.success() {
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    for line in stdout.lines().chain(stderr.lines()) {
+        log(&format!("dpkg: {line}"));
+    }
+    if !output.status.success() {
         return Err(Error::new(format!(
-            "dpkg could not install the tested Debian updates ({status}); UNIFIOS_DEBIAN_UPDATES=none starts UniFi OS on Ubiquiti's packages"
+            "dpkg could not install the tested Debian updates ({}), as its lines above say; UNIFIOS_DEBIAN_UPDATES=none starts UniFi OS on Ubiquiti's packages",
+            output.status
         )));
     }
     let names: Vec<String> = updates
@@ -198,6 +208,7 @@ pub fn install_latest() -> Result<()> {
             let status = Command::new("apt-get")
                 .args(&args)
                 .env("DEBIAN_FRONTEND", "noninteractive")
+                .env("PATH", SYSTEM_PATH)
                 .status()
                 .map_err(|error| format!("run apt-get {}: {error}", args.join(" ")))?;
             if !status.success() {
