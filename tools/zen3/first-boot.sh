@@ -320,7 +320,7 @@ print(" ".join(f"{k}={found[k]}" for k in ("CRITICAL", "HIGH", "MEDIUM", "LOW", 
     if curl -fsSL -o "$checker" "$CVE_CHECK_URL" \
         && [ "$(sha256sum "$checker" | cut -d ' ' -f 1)" = "$CVE_CHECK_SHA256" ]; then
         "$ENGINE" run --rm --network "$NET" -v "$checker:/check.py:ro" --entrypoint python3 "$ZAP" \
-            /check.py --json "https://$address" >"$SECURITY_REPORTS/cve-2026-34908.json" 2>"$WORK/cve-check.log"
+            /check.py --json "https://$address:443" >"$SECURITY_REPORTS/cve-2026-34908.json" 2>"$WORK/cve-check.log"
         verdict=$(python3 -I -c 'import json, sys
 print(" ".join(str(e.get("verdict") or e.get("error")) for e in json.load(open(sys.argv[1]))))' \
             "$SECURITY_REPORTS/cve-2026-34908.json" 2>&1)
@@ -383,7 +383,7 @@ if [ "$boots" -ge 3 ]; then
     result PASS "the persistent journal keeps the boots before a recreate" "$boots boots listed"
 else
     result FAIL "the persistent journal keeps the boots before a recreate" "$boots boots listed, 3 expected"
-    "$ENGINE" exec "$NAME" sh -c 'findmnt -n /var/log/journal; ls -la /var/log/journal; journalctl --disk-usage;
+    "$ENGINE" exec "$NAME" sh -c 'findmnt -n /var/log/journal; ls -laR /var/log/journal; journalctl --disk-usage;
         systemctl is-active systemd-journal-flush.service; journalctl --header -q 2>&1 | grep -E "^(File path|Machine ID|State)"' \
         2>&1 | sed 's/^/INFO journal: /'
 fi

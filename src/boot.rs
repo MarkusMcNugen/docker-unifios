@@ -382,6 +382,77 @@ fn report_setid(removed: &BTreeSet<PathBuf>) -> Result<()> {
     Ok(())
 }
 
+/// Clears the setuid and setgid bits dpkg gives back when it installs a
+/// package, which sets each file's mode from the package: every file a
+/// package lists in /var/lib/dpkg/info, except the programs in SETID_KEPT.
+fn strip_setid_after_dpkg() -> Result<()> {
+    let info = Path::new("/var/lib/dpkg/info");
+    let mut cleared = BTreeSet::new();
+    for entry in fs::read_dir(info).context(|| format!("list {}", info.display()))? {
+        let list = entry.context(|| format!("list {}", info.display()))?.path();
+        if list.extension().is_none_or(|ext| ext != "list") {
+            continue;
+        }
+        let text = fs::read_to_string(&list).context(|| format!("read {}", list.display()))?;
+        for line in text.lines() {
+            let Some(rel) = line.strip_prefix('/') else {
+                continue;
+            };
+            if SETID_KEPT.contains(&rel) {
+                continue;
+            }
+            let meta = match fs::symlink_metadata(line) {
+                Ok(meta) => meta,
+                Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+                Err(error) => return Err(Error::new(format!("{line}: {error}"))),
+            };
+            let mode = meta.permissions().mode();
+            if meta.is_file() && mode & 0o6000 != 0 {
+                fs::set_permissions(line, fs::Permissions::from_mode(mode & !0o6000))
+                    .context(|| format!("chmod {line}"))?;
+                cleared.insert(line.to_string());
+            }
+        }
+    }
+    if !cleared.is_empty() {
+        let names: Vec<String> = cleared.into_iter().collect();
+        log(&format!(
+            "cleared the setuid and setgid bits dpkg gave back to {}: {}",
+            names.len(),
+            names.join(", ")
+        ));
+    }
+    Ok(())
+}
+
+/// Makes this install its own snakeoil key and certificate: Ubiquiti's image
+/// carries the pair made when it was built, the same in every install. A
+/// failure is logged and the start goes on.
+fn renew_snakeoil() -> Result<()> {
+    let key = Path::new("/etc/ssl/private/ssl-cert-snakeoil.key");
+    match fs::symlink_metadata(key) {
+        Ok(_) => {}
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(Error::new(format!("{}: {error}", key.display()))),
+    }
+    let outcome = Command::new("make-ssl-cert")
+        .args(["generate-default-snakeoil", "--force-overwrite"])
+        .env("PATH", debian::SYSTEM_PATH)
+        .status();
+    match outcome {
+        Ok(status) if status.success() => {
+            log("made this install its own snakeoil key and certificate");
+        }
+        Ok(status) => log(&format!(
+            "warning: make-ssl-cert could not renew the snakeoil key ({status}); the image's own stays"
+        )),
+        Err(error) => log(&format!(
+            "warning: make-ssl-cert could not run ({error}); the image's snakeoil key stays"
+        )),
+    }
+    Ok(())
+}
+
 /// Our own paths kept under the appdata volume beside Ubiquiti's, each with
 /// the name its folder takes there: the systemd journal.
 const OWN_PERSISTENT: [(&str, &str); 1] = [("var_log_journal", "/var/log/journal")];
@@ -495,7 +566,9 @@ fn install(
     if debian_mode == debian::Mode::Tested {
         let updates = debian::updates_for(&build.version, &build.platform)?;
         debian::install_tested(&updates, &appdata.join("cache").join("debian"))?;
+        strip_setid_after_dpkg()?;
     }
+    renew_snakeoil()?;
     fs::create_dir_all(STATE_DIR).context(|| format!("create {STATE_DIR}"))?;
     fs::write(Path::new(STATE_DIR).join("portmap.json"), &portmap)
         .context(|| "keep portmap.json".to_string())?;
@@ -858,6 +931,7 @@ pub fn run() -> Result<Infallible> {
     };
     if debian_mode == debian::Mode::Latest {
         debian::install_latest()?;
+        strip_setid_after_dpkg()?;
     }
 
     if let Some(address) = setting("UOS_SYSTEM_IP")? {

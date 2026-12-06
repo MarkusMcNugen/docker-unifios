@@ -31,7 +31,7 @@ const DPKG_CONFIG: &str = "/etc/dpkg/dpkg.cfg.d";
 const HOOKS_HELD: &str = "/etc/dpkg/held-by-unifios";
 /// The PATH dpkg and apt-get run with: dpkg refuses to work unless it finds
 /// ldconfig and start-stop-daemon, which live in the sbin folders.
-const SYSTEM_PATH: &str = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
+pub const SYSTEM_PATH: &str = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
 /// Debian's archives on deb.debian.org, each with its name on
 /// snapshot.debian.org.
 const ARCHIVES: [(&str, &str); 2] = [
