@@ -1,0 +1,328 @@
+//! The container's inbound allow-list. Before UniFi OS starts, one nf_tables
+//! table is written into the container's own network namespace: an inbound
+//! packet is dropped unless it arrives on loopback, belongs to a connection
+//! already allowed, is ICMP or ICMPv6, or reaches a port Ubiquiti's
+//! portmap.json publishes, the web interface on tcp 80 and 443, or device
+//! discovery on udp 10001; tcp 8443 opens only when asked for. A namespace
+//! that shows the host's devices or another program's sockets is shared,
+//! as host networking shares the host's, and gets no rules.
+
+use std::collections::BTreeSet;
+use std::fs;
+use std::io;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+use std::path::Path;
+
+use rustables::expr::{
+    Bitwise, Cmp, CmpOp, ConnTrackState, Conntrack, ConntrackKey, Meta, MetaType,
+};
+use rustables::{
+    Batch, Chain, ChainPolicy, Hook, HookClass, MsgType, Protocol, ProtocolFamily, Rule, Table,
+};
+use serde_json::Value;
+
+use crate::error::{Context, Error, Result};
+
+const TABLE: &str = "unifios";
+const CHAIN: &str = "input";
+const IPPROTO_ICMPV6: u8 = 58;
+/// The web interface, open beside portmap.json's ports.
+const ALWAYS_TCP: [u16; 2] = [80, 443];
+/// Device discovery, open beside portmap.json's ports.
+const ALWAYS_UDP: [u16; 1] = [10001];
+
+/// The inbound ports the table opens.
+#[derive(Debug, Default, PartialEq)]
+pub struct Allowed {
+    pub tcp: BTreeSet<u16>,
+    pub udp: BTreeSet<u16>,
+}
+
+fn port(text: &str, entry: &str) -> Result<u16> {
+    text.parse()
+        .context(|| format!("portmap.json entry {entry} names port {text:?}"))
+}
+
+/// Every container port portmap.json publishes on a host address other
+/// than loopback, the ports always open, and tcp 8443 when `open_8443`.
+/// An entry's value is a port or a range with an optional protocol, such as
+/// `8080`, `10003/udp` or `8880-8882/tcp`, and its key is the host address
+/// and port, such as `0.0.0.0:8080`.
+pub fn allowed(portmap_json: &[u8], open_8443: bool) -> Result<Allowed> {
+    let value: Value =
+        serde_json::from_slice(portmap_json).context(|| "parse portmap.json".to_string())?;
+    let groups = value
+        .as_object()
+        .ok_or_else(|| Error::new("portmap.json is not an object"))?;
+    let mut out = Allowed::default();
+    out.tcp.extend(ALWAYS_TCP);
+    out.udp.extend(ALWAYS_UDP);
+    if open_8443 {
+        out.tcp.insert(8443);
+    }
+    for (group, entries) in groups {
+        let entries = entries
+            .as_object()
+            .ok_or_else(|| Error::new(format!("portmap.json group {group} is not an object")))?;
+        for (host, target) in entries {
+            let entry = format!("{group}.{host}");
+            let target = target
+                .as_str()
+                .ok_or_else(|| Error::new(format!("portmap.json entry {entry} is not a port")))?;
+            let (address, _) = host.rsplit_once(':').ok_or_else(|| {
+                Error::new(format!("portmap.json entry {entry} has no host port"))
+            })?;
+            let address: IpAddr = address
+                .trim_start_matches('[')
+                .trim_end_matches(']')
+                .parse()
+                .context(|| format!("portmap.json entry {entry} names host address {address:?}"))?;
+            if address.is_loopback() {
+                continue;
+            }
+            let (ports, protocol) = match target.split_once('/') {
+                Some((ports, protocol)) => (ports, protocol),
+                None => (target, "tcp"),
+            };
+            let (first, last) = match ports.split_once('-') {
+                Some((first, last)) => (port(first, &entry)?, port(last, &entry)?),
+                None => {
+                    let only = port(ports, &entry)?;
+                    (only, only)
+                }
+            };
+            if first > last {
+                return Err(Error::new(format!(
+                    "portmap.json entry {entry} names the range {ports} backwards"
+                )));
+            }
+            let set = match protocol {
+                "tcp" => &mut out.tcp,
+                "udp" => &mut out.udp,
+                other => {
+                    return Err(Error::new(format!(
+                        "portmap.json entry {entry} names protocol {other:?}"
+                    )));
+                }
+            };
+            set.extend(first..=last);
+        }
+    }
+    Ok(out)
+}
+
+/// An address as /proc/net/{tcp,udp}{,6} prints it: the address's bytes in
+/// 32-bit words, each written as a host-order integer in hex.
+fn proc_address(hex: &str) -> Result<IpAddr> {
+    let word = |chunk: &str| {
+        u32::from_str_radix(chunk, 16)
+            .map(u32::to_ne_bytes)
+            .context(|| format!("the socket address {hex}"))
+    };
+    match hex.len() {
+        8 => Ok(IpAddr::V4(Ipv4Addr::from(word(hex)?))),
+        32 => {
+            let mut bytes = [0u8; 16];
+            for (n, out) in bytes.chunks_exact_mut(4).enumerate() {
+                let chunk = hex
+                    .get(n * 8..n * 8 + 8)
+                    .ok_or_else(|| Error::new(format!("the socket address {hex}")))?;
+                out.copy_from_slice(&word(chunk)?);
+            }
+            Ok(IpAddr::V6(Ipv6Addr::from(bytes)))
+        }
+        _ => Err(Error::new(format!(
+            "the socket address {hex} has no known length"
+        ))),
+    }
+}
+
+fn is_loopback(address: IpAddr) -> bool {
+    match address {
+        IpAddr::V4(v4) => v4.is_loopback(),
+        IpAddr::V6(v6) => {
+            v6.is_loopback() || v6.to_ipv4_mapped().is_some_and(|v4| v4.is_loopback())
+        }
+    }
+}
+
+/// The first socket in a /proc/net socket table that is in `state` on an
+/// address other than loopback, as the table writes its address and port.
+fn bound_beyond_loopback(table: &str, state: &str) -> Result<Option<String>> {
+    for line in table.lines().skip(1) {
+        let fields: Vec<&str> = line.split_whitespace().collect();
+        let (Some(local), Some(st)) = (fields.get(1), fields.get(3)) else {
+            continue;
+        };
+        if *st != state {
+            continue;
+        }
+        let (hex, _) = local
+            .split_once(':')
+            .ok_or_else(|| Error::new(format!("the socket address {local} has no port")))?;
+        if !is_loopback(proc_address(hex)?) {
+            return Ok(Some((*local).to_string()));
+        }
+    }
+    Ok(None)
+}
+
+/// Why this network namespace is shared, or None when it is the container's
+/// own: a device with hardware behind it, or a socket listening beyond
+/// loopback before UniFi OS has started anything.
+pub fn shared_namespace() -> Result<Option<String>> {
+    let net = Path::new("/sys/class/net");
+    for entry in fs::read_dir(net).context(|| format!("list {}", net.display()))? {
+        let entry = entry.context(|| format!("list {}", net.display()))?;
+        let device = entry.path().join("device");
+        match fs::symlink_metadata(&device) {
+            Ok(_) => {
+                return Ok(Some(format!(
+                    "network device {} has hardware behind it",
+                    entry.file_name().to_string_lossy()
+                )));
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(Error::new(format!("{}: {error}", device.display()))),
+        }
+    }
+    for (file, state) in [
+        ("/proc/net/tcp", "0A"),
+        ("/proc/net/tcp6", "0A"),
+        ("/proc/net/udp", "07"),
+        ("/proc/net/udp6", "07"),
+    ] {
+        let table = match fs::read_to_string(file) {
+            Ok(table) => table,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+            Err(error) => return Err(Error::new(format!("{file}: {error}"))),
+        };
+        if let Some(local) = bound_beyond_loopback(&table, state)? {
+            return Ok(Some(format!("{file} lists a socket on {local}")));
+        }
+    }
+    Ok(None)
+}
+
+fn rule(chain: &Chain) -> Result<Rule> {
+    Rule::new(chain).context(|| "build a firewall rule".to_string())
+}
+
+fn ct_state(chain: &Chain, states: ConnTrackState) -> Result<Rule> {
+    let mask = Bitwise::new(states.bits().to_ne_bytes(), 0u32.to_ne_bytes())
+        .context(|| "build a firewall rule".to_string())?;
+    Ok(rule(chain)?
+        .with_expr(Conntrack::new(ConntrackKey::State))
+        .with_expr(mask)
+        .with_expr(Cmp::new(CmpOp::Neq, 0u32.to_ne_bytes())))
+}
+
+/// Replaces the table with one that opens `allowed`, in one atomic batch.
+pub fn apply(allowed: &Allowed) -> Result<()> {
+    let mut batch = Batch::new();
+    let table = Table::new(ProtocolFamily::Inet).with_name(TABLE);
+    batch.add(&table, MsgType::Add);
+    batch.add(&table, MsgType::Del);
+    batch.add(&table, MsgType::Add);
+    let chain = Chain::new(&table)
+        .with_name(CHAIN)
+        .with_hook(Hook::new(HookClass::In, 0))
+        .with_policy(ChainPolicy::Drop)
+        .add_to_batch(&mut batch);
+    rule(&chain)?
+        .iiface("lo")
+        .context(|| "build the loopback rule".to_string())?
+        .accept()
+        .add_to_batch(&mut batch);
+    ct_state(&chain, ConnTrackState::INVALID)?
+        .drop()
+        .add_to_batch(&mut batch);
+    ct_state(
+        &chain,
+        ConnTrackState::ESTABLISHED | ConnTrackState::RELATED,
+    )?
+    .accept()
+    .add_to_batch(&mut batch);
+    rule(&chain)?.icmp().accept().add_to_batch(&mut batch);
+    rule(&chain)?
+        .with_expr(Meta::new(MetaType::L4Proto))
+        .with_expr(Cmp::new(CmpOp::Eq, [IPPROTO_ICMPV6]))
+        .accept()
+        .add_to_batch(&mut batch);
+    for port in &allowed.tcp {
+        rule(&chain)?
+            .dport(*port, Protocol::TCP)
+            .accept()
+            .add_to_batch(&mut batch);
+    }
+    for port in &allowed.udp {
+        rule(&chain)?
+            .dport(*port, Protocol::UDP)
+            .accept()
+            .add_to_batch(&mut batch);
+    }
+    batch
+        .send()
+        .context(|| format!("write the nf_tables table inet {TABLE}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const PORTMAP: &[u8] = br#"{"uos": {"0.0.0.0:10003": "10003/udp"}, "network": {"0.0.0.0:3478": "3478/udp", "0.0.0.0:8080": "8080", "0.0.0.0:8880": "8880-8882"}, "ucore": {"127.0.0.1:11084": "11084"}}"#;
+
+    #[test]
+    fn opens_published_ports_and_leaves_loopback_ones_closed() {
+        let open = allowed(PORTMAP, false).unwrap();
+        assert_eq!(
+            open.tcp.into_iter().collect::<Vec<_>>(),
+            [80, 443, 8080, 8880, 8881, 8882]
+        );
+        assert_eq!(
+            open.udp.into_iter().collect::<Vec<_>>(),
+            [3478, 10001, 10003]
+        );
+        assert!(allowed(PORTMAP, true).unwrap().tcp.contains(&8443));
+    }
+
+    #[test]
+    fn refuses_entries_it_cannot_read() {
+        assert!(allowed(br#"{"n": {"0.0.0.0:1": "1/sctp"}}"#, false).is_err());
+        assert!(allowed(br#"{"n": {"0.0.0.0:1": "9-2"}}"#, false).is_err());
+        assert!(allowed(br#"{"n": {"nowhere": "1"}}"#, false).is_err());
+        assert!(allowed(br#"{"n": {"0.0.0.0:1": "port"}}"#, false).is_err());
+    }
+
+    #[test]
+    fn reads_proc_net_addresses() {
+        let v4 = Ipv4Addr::new(127, 0, 0, 11);
+        let hex = format!("{:08X}", u32::from_ne_bytes(v4.octets()));
+        assert_eq!(proc_address(&hex).unwrap(), IpAddr::V4(v4));
+        let words: String = Ipv6Addr::LOCALHOST
+            .octets()
+            .chunks_exact(4)
+            .map(|c| format!("{:08X}", u32::from_ne_bytes([c[0], c[1], c[2], c[3]])))
+            .collect();
+        assert!(is_loopback(proc_address(&words).unwrap()));
+        assert!(proc_address("123").is_err());
+    }
+
+    #[test]
+    fn finds_sockets_beyond_loopback() {
+        let loopback = format!(
+            "{:08X}",
+            u32::from_ne_bytes(Ipv4Addr::new(127, 0, 0, 11).octets())
+        );
+        let header = "  sl  local_address rem_address   st";
+        let private = format!("{header}\n   0: {loopback}:A1B2 00000000:0000 0A\n");
+        assert_eq!(bound_beyond_loopback(&private, "0A").unwrap(), None);
+        let shared = format!("{private}   1: 00000000:0016 00000000:0000 0A\n");
+        assert_eq!(
+            bound_beyond_loopback(&shared, "0A").unwrap().as_deref(),
+            Some("00000000:0016")
+        );
+        let connected = format!("{header}\n   0: 00000000:0016 0100000A:1234 01\n");
+        assert_eq!(bound_beyond_loopback(&connected, "0A").unwrap(), None);
+    }
+}

@@ -1,11 +1,13 @@
 #!/bin/sh
-# First-boot test of the docker-unifios image: build the image, start it
-# with NET_ADMIN, NET_RAW and appdata at /unifios, its cgroup tree as
-# CGROUP_MODE below sets up, wait for the unpack and for systemd, then check
-# systemd's bounding set, that Debian's daily apt timers are masked, that
-# only sudo and D-Bus's helper keep setuid or setgid bits while UniFi
-# Network's account can still use sudo, the install's machine ID, UniFi
-# OS's health and its listening sockets, a restart that must not unpack
+# First-boot test of the docker-unifios image: build the image, start it on
+# a test network of its own with NET_ADMIN, NET_RAW and appdata at
+# /unifios, its cgroup tree as CGROUP_MODE below sets up, wait for the
+# unpack and for systemd, then check systemd's bounding set, that Debian's
+# daily apt timers are masked, that only sudo and D-Bus's helper keep
+# setuid or setgid bits while UniFi Network's account can still use sudo,
+# the install's machine ID, UniFi OS's health and its listening sockets,
+# that from another container every listening tcp port the firewall allows
+# answers and every other one is dropped, a restart that must not unpack
 # again, a recreate that must reuse the cached installer and keep the
 # machine ID and the journal's earlier boots, a marker naming another build
 # that must clean the root, a tampered cached installer that must be
@@ -30,6 +32,8 @@ WORK_BASE=${WORK_BASE:-/data}
 WORK=$WORK_BASE/unifios-boot-$$
 NAME=unifios-boot-$$
 TAG=localhost/unifios:boot-$$
+NET=unifios-net-$$
+PROBE=docker.io/library/alpine:3.24@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf
 FAILED=0
 
 case $ENGINE in podman | docker) ;; *) echo "ENGINE is podman or docker" >&2; exit 2 ;; esac
@@ -37,6 +41,7 @@ case $ENGINE in podman | docker) ;; *) echo "ENGINE is podman or docker" >&2; ex
 
 cleanup() {
     "$ENGINE" rm -f "$NAME" >/dev/null 2>&1
+    "$ENGINE" network rm "$NET" >/dev/null 2>&1
     "$ENGINE" rmi -f "$TAG" >/dev/null 2>&1
     [ "$ENGINE" = podman ] && podman unshare rm -rf "$WORK_BASE/unifios-boot-$$" 2>/dev/null
     rm -rf "$WORK_BASE/unifios-boot-$$" 2>/dev/null
@@ -87,8 +92,13 @@ start() {
         docker) set -- --cgroupns=private --cap-add SYS_ADMIN --tmpfs /run:exec --tmpfs /run/lock --tmpfs /tmp:exec ;;
         *) echo "CGROUP_MODE is podman or docker" >&2; return 1 ;;
     esac
-    "$ENGINE" run -d --name "$NAME" --hostname unifios-test "$@" --cap-add NET_ADMIN --cap-add NET_RAW \
+    "$ENGINE" run -d --name "$NAME" --hostname unifios-test --network "$NET" "$@" --cap-add NET_ADMIN --cap-add NET_RAW \
         -v "$WORK/appdata:/unifios" -e UOS_VERSION="$VERSION" "$TAG" >/dev/null
+}
+
+# probe ADDRESS PORT: whether a container on the test network opens tcp PORT.
+probe() {
+    "$ENGINE" run --rm --network "$NET" "$PROBE" nc -z -w 5 "$1" "$2" >/dev/null 2>&1
 }
 
 mkdir -p "$WORK/src" "$WORK/appdata" && tar -xzf "$TARBALL" -C "$WORK/src" || exit 1
@@ -101,6 +111,8 @@ else
     exit 1
 fi
 
+"$ENGINE" network create "$NET" >/dev/null || { result FAIL "test network is created" "$ENGINE network create failed"; exit 1; }
+"$ENGINE" pull -q "$PROBE" >/dev/null || { result FAIL "probe image is pulled" "$ENGINE pull failed"; exit 1; }
 start || { result FAIL "container starts" "$ENGINE run failed"; exit 1; }
 if wait_log 'starting UniFi OS Server' 1800; then
     result PASS "first start downloads, checks and unpacks" "$("$ENGINE" logs "$NAME" 2>&1 | grep -E 'unpacked:' | tail -n 1)"
@@ -161,6 +173,30 @@ case $ping in
 esac
 echo "INFO listening sockets:"
 "$ENGINE" exec "$NAME" ss -H -ltnup 2>/dev/null | awk '{print "INFO   " $1, $5}' | sort -u
+firewall=$("$ENGINE" logs "$NAME" 2>&1 | grep -E '^unifios: firewall: ' | tail -n 1)
+if [ -n "$firewall" ]; then
+    result PASS "the bootstrapper writes the firewall" "${firewall#unifios: }"
+else
+    result FAIL "the bootstrapper writes the firewall" "$("$ENGINE" logs "$NAME" 2>&1 | grep -E 'firewall' | tail -n 1)"
+fi
+allowed_tcp=$(printf '%s\n' "$firewall" | sed -n 's/.*inbound tcp \(.*\) and udp .*/\1/p' | tr -d ',')
+address=$("$ENGINE" inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$NAME")
+listening=$("$ENGINE" exec "$NAME" ss -H -ltn 2>/dev/null | awk '{print $4}' \
+    | grep -v -E '^(127\.|\[::1\]|\[::ffff:127\.)' | sed 's/.*://' | sort -un)
+reached="" dropped="" wrong=""
+for port in $listening; do
+    case " $allowed_tcp " in
+        *" $port "*)
+            if probe "$address" "$port"; then reached="$reached $port"; else wrong="$wrong $port:no-answer"; fi ;;
+        *)
+            if probe "$address" "$port"; then wrong="$wrong $port:answered"; else dropped="$dropped $port"; fi ;;
+    esac
+done
+if [ -n "$reached" ] && [ -n "$dropped" ] && [ -z "$wrong" ]; then
+    result PASS "from another container, allowed ports answer and the rest are dropped" "answer:$reached; dropped:$dropped"
+else
+    result FAIL "from another container, allowed ports answer and the rest are dropped" "answer:${reached:- none}; dropped:${dropped:- none}; wrong:${wrong:- none}"
+fi
 
 "$ENGINE" restart -t 120 "$NAME" >/dev/null 2>&1
 if wait_log 'is already unpacked' 300; then result PASS "a restart does not unpack again" "marker kept"; else result FAIL "a restart does not unpack again" "no 'already unpacked' line"; fi

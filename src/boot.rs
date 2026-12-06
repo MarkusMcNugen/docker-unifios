@@ -1,9 +1,9 @@
 //! The container's first process. It readies the cgroup tree and drops
 //! SYS_ADMIN before anything else, makes sure the chosen UniFi OS Server
 //! build is unpacked into the container's root, gives the install a machine
-//! ID of its own, and hands the process to Ubiquiti's own entrypoint with
-//! the environment Ubiquiti's launcher gives it; that entrypoint starts
-//! systemd.
+//! ID of its own, writes the container's inbound firewall, and hands the
+//! process to Ubiquiti's own entrypoint with the environment Ubiquiti's
+//! launcher gives it; that entrypoint starts systemd.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::convert::Infallible;
@@ -23,7 +23,7 @@ use crate::catalog::{self, Build};
 use crate::error::{Context, Error, Result};
 use crate::system::{self, Mounts};
 use crate::unpack::{self, Rules};
-use crate::{fetch, layout, log, oci, zipread};
+use crate::{fetch, firewall, layout, log, oci, zipread};
 
 const OWN_DIR: &str = "/.unifios";
 const OVERLAY_DIR: &str = "/.unifios/overlay";
@@ -49,6 +49,18 @@ fn setting(name: &str) -> Result<Option<String>> {
         Ok(value) => Ok(Some(value.trim().to_string())),
         Err(std::env::VarError::NotPresent) => Ok(None),
         Err(error) => Err(Error::new(format!("{name}: {error}"))),
+    }
+}
+
+/// A true-or-false setting, `default` when unset.
+fn flag(name: &str, default: bool) -> Result<bool> {
+    match setting(name)? {
+        None => Ok(default),
+        Some(value) if value.eq_ignore_ascii_case("true") => Ok(true),
+        Some(value) if value.eq_ignore_ascii_case("false") => Ok(false),
+        Some(value) => Err(Error::new(format!(
+            "{name} is true or false, not {value:?}"
+        ))),
     }
 }
 
@@ -471,6 +483,43 @@ fn install(
     Ok(installed)
 }
 
+/// Writes the container's inbound allow-list from the kept portmap.json,
+/// unless UNIFIOS_FIREWALL is false or the network namespace is shared.
+/// tcp 8443 opens when UNIFIOS_ALLOW_8443 is true.
+fn guard_network() -> Result<()> {
+    if !flag("UNIFIOS_FIREWALL", true)? {
+        log("UNIFIOS_FIREWALL is false, so no firewall rules are written");
+        return Ok(());
+    }
+    if let Some(reason) = firewall::shared_namespace()? {
+        log(&format!(
+            "no firewall rules are written: {reason}, so this network namespace is shared, as host networking shares the host's"
+        ));
+        return Ok(());
+    }
+    let path = Path::new(STATE_DIR).join("portmap.json");
+    let portmap = fs::read(&path).context(|| format!("read {}", path.display()))?;
+    let allowed = firewall::allowed(&portmap, flag("UNIFIOS_ALLOW_8443", false)?)?;
+    firewall::apply(&allowed).map_err(|error| {
+        Error::new(format!(
+            "{error}; UNIFIOS_FIREWALL=false starts UniFi OS without the firewall"
+        ))
+    })?;
+    let list = |ports: &BTreeSet<u16>| {
+        ports
+            .iter()
+            .map(u16::to_string)
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    log(&format!(
+        "firewall: inbound tcp {} and udp {} are open; every other inbound connection is dropped",
+        list(&allowed.tcp),
+        list(&allowed.udp)
+    ));
+    Ok(())
+}
+
 fn major_of(version: &str) -> Result<u32> {
     let major = version
         .split('.')
@@ -530,6 +579,7 @@ pub fn run() -> Result<Infallible> {
 
     let uuid = uos_uuid()?;
     set_machine_id(&machine_id(&uuid))?;
+    guard_network()?;
 
     let platform = catalog::platform()?;
     let mut env: BTreeMap<OsString, OsString> = std::env::vars_os().collect();

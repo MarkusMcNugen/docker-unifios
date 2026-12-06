@@ -13,7 +13,7 @@ RUN case "$TARGETARCH" in \
         arm64) target=aarch64-unknown-linux-musl ;; \
         *) echo "no build for $TARGETARCH" >&2; exit 1 ;; \
     esac \
-    && apk add --no-cache musl-dev cmake make perl clang \
+    && apk add --no-cache musl-dev cmake make perl clang clang-dev linux-headers \
     && rustup target add "$target" \
     && cargo build --locked --release --target "$target" \
     && install -D -m 0755 "target/$target/release/unifios" /out/.unifios/unifios \

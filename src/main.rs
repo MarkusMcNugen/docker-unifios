@@ -8,6 +8,7 @@ mod boot;
 mod catalog;
 mod error;
 mod fetch;
+mod firewall;
 mod layout;
 mod oci;
 mod system;
