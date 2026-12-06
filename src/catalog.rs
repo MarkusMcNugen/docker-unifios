@@ -122,9 +122,10 @@ pub fn check_address(url: &str) -> Result<()> {
     }
 }
 
-/// The build the settings ask for. `version` is UOS_VERSION; `url`,
-/// `sha256` and `size` are UOS_INSTALLER_URL, UOS_INSTALLER_SHA256 and
-/// UOS_INSTALLER_SIZE.
+/// The build the settings ask for. `version` is UOS_VERSION: `latest`,
+/// `stable` or an exact version, and only an exact one also gives the
+/// version of the installer at `url`. `url`, `sha256` and `size` are
+/// UOS_INSTALLER_URL, UOS_INSTALLER_SHA256 and UOS_INSTALLER_SIZE.
 pub fn choose(
     version: Option<&str>,
     url: Option<&str>,
@@ -132,6 +133,15 @@ pub fn choose(
     size: Option<&str>,
 ) -> Result<Build> {
     let platform = platform()?;
+    let exact = match version {
+        None | Some("latest" | "stable") => None,
+        Some(exact) => {
+            version_key(exact).context(|| {
+                "UOS_VERSION is latest, stable or a version such as 5.1.42".to_string()
+            })?;
+            Some(exact)
+        }
+    };
     if let Some(url) = url {
         check_address(url)?;
         let sha256 = match sha256 {
@@ -153,8 +163,8 @@ pub fn choose(
             ),
             None => None,
         };
-        let version = match version {
-            Some(v) => v.to_string(),
+        let version = match exact {
+            Some(exact) => exact.to_string(),
             None => "given by address".to_string(),
         };
         return Ok(Build {
@@ -174,20 +184,25 @@ pub fn choose(
             here.push(build);
         }
     }
-    let wanted = version.unwrap_or("latest");
-    let found = match wanted {
-        "latest" => newest(here.iter().copied())?,
-        "stable" => newest(here.iter().copied().filter(|b| b.channel == "official"))?,
-        exact => {
+    let found = match exact {
+        Some(exact) => {
             if let Some(reason) = below_floor(exact)? {
                 return Err(Error::new(reason));
             }
             here.iter().copied().find(|b| b.version == exact)
         }
+        None if version == Some("stable") => {
+            newest(here.iter().copied().filter(|b| b.channel == "official"))?
+        }
+        None => newest(here.iter().copied())?,
     };
     if let Some(build) = found {
         return Ok(build.clone());
     }
+    let wanted = match version {
+        Some(name) => name,
+        None => "latest",
+    };
     let known: Vec<&str> = catalog
         .builds
         .iter()
@@ -294,5 +309,24 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn reads_an_installers_version_only_from_an_exact_uos_version() {
+        let url = "https://fw-download.ubnt.com/x";
+        for channel in [None, Some("latest"), Some("stable")] {
+            assert_eq!(
+                choose(channel, Some(url), None, None).unwrap().version,
+                "given by address"
+            );
+        }
+        assert_eq!(
+            choose(Some("6.0.21"), Some(url), None, None)
+                .unwrap()
+                .version,
+            "6.0.21"
+        );
+        assert!(choose(Some("newest"), Some(url), None, None).is_err());
+        assert!(choose(Some("newest"), None, None, None).is_err());
     }
 }
