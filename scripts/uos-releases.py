@@ -12,8 +12,9 @@ server, and the SHA-256 Ubiquiti publishes beside it. A post whose stage is
 unknown or whose Linux installers or checksums are missing stops the run.
 The catalog's floor is kept, and builds below it are left out.
 
-Exit status: 0 when the catalog was written, 1 when a post could not be
-read into it, 2 when Ubiquiti's servers could not be reached.
+Exit status: 0 when the catalog was written or this text printed for -h,
+1 when the catalog's floor or a post could not be read, 2 when Ubiquiti's
+servers could not be reached.
 """
 
 import json
@@ -201,7 +202,16 @@ def builds(api):
 
 
 def main(argv):
+    if len(argv) > 1 and argv[1] in ("-h", "--help"):
+        print(__doc__, end="")
+        return 0
     target = argv[1] if len(argv) > 1 else "catalog/uos.json"
+    try:
+        with open(target, encoding="utf-8") as current:
+            floor = json.load(current)["floor"]
+    except (OSError, ValueError, KeyError) as error:
+        print(f"could not read the floor from {target}: {error}", file=sys.stderr, flush=True)
+        return 1
     try:
         found = builds(Api(bundle_text()))
     except Unreachable as error:
@@ -213,8 +223,6 @@ def main(argv):
     if not found:
         print("no UniFi OS Server release posts were found", file=sys.stderr, flush=True)
         return 1
-    with open(target, encoding="utf-8") as current:
-        floor = json.load(current)["floor"]
     key = lambda version: tuple(int(p) for p in version.split("."))
     kept = [b for b in found if key(b["version"]) >= key(floor["version"])]
     for build in found:
