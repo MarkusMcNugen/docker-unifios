@@ -23,27 +23,6 @@ mod unpack;
 mod uuid;
 mod zipread;
 
-#[cfg(test)]
-mod scratch {
-    use std::path::PathBuf;
-
-    /// An empty folder for one test under the crate's own target directory,
-    /// named by `tag` and this process.
-    pub fn folder(tag: &str) -> PathBuf {
-        let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("target")
-            .join("test-scratch")
-            .join(format!("{tag}-{}", std::process::id()));
-        match std::fs::remove_dir_all(&dir) {
-            Ok(()) => {}
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(error) => panic!("clear {}: {error}", dir.display()),
-        }
-        std::fs::create_dir_all(&dir).unwrap();
-        dir
-    }
-}
-
 use std::path::Path;
 use std::process::ExitCode;
 
@@ -106,5 +85,26 @@ fn main() -> ExitCode {
             log(&format!("error: {error}"));
             ExitCode::FAILURE
         }
+    }
+}
+
+#[cfg(test)]
+mod scratch {
+    use std::path::PathBuf;
+
+    /// An empty folder for one test under the crate's own target directory,
+    /// named by `tag` and this process.
+    pub fn folder(tag: &str) -> PathBuf {
+        let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("target")
+            .join("test-scratch")
+            .join(format!("{tag}-{}", std::process::id()));
+        match std::fs::remove_dir_all(&dir) {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => panic!("clear {}: {error}", dir.display()),
+        }
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
     }
 }
