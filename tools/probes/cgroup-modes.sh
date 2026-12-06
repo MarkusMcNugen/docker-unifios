@@ -37,7 +37,7 @@ info() { printf 'INFO %s\n' "$*"; }
 BOOT='set -e
 export DEBIAN_FRONTEND=noninteractive
 apt-get update -qq
-apt-get install -y -qq --no-install-recommends systemd systemd-sysv libcap2-bin procps >/dev/null
+apt-get install -y -qq --no-install-recommends systemd systemd-sysv dbus libcap2-bin procps >/dev/null
 echo "cgroup mount at start: $(grep " /sys/fs/cgroup " /proc/self/mountinfo)"
 if [ "$PROBE_MODE" = private ]; then
     mount -o remount,rw /sys/fs/cgroup
