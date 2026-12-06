@@ -36,7 +36,17 @@ zap	10003	^GET https://[^/]+/vendor\.[0-9a-f]+\.js$	A JavaScript library Ubiquit
 zap	90004	^GET https://[^/]+/	UniFi OS's own web interface, served as Ubiquiti ships it, sets no Cross-Origin-Embedder-, Opener- or Resource-Policy header.
 zap	10110	^GET https://[^/]+/vendor\.[0-9a-f]+\.js$	Functions ZAP calls dangerous inside the libraries Ubiquiti bundles in UniFi OS's web interface.
 zap	10063	^GET https://[^/]+/	UniFi OS's own web interface, served as Ubiquiti ships it, sets no Permissions-Policy header.
-zap	2	^GET https://[^/]+/main\.[0-9a-f]+\.js$	UniFi OS's web interface code names private addresses, such as the defaults it offers for a console's networks.
+zap	2	^GET https://[^/]+/	UniFi OS's web interface code, and its API's answers to the signed-in owner, name private addresses: the console's own and the defaults it offers for networks.
 zap	10109	^GET https://[^/]+/	Informational: ZAP notes that UniFi OS's interface is a modern single-page application.
 zap	10015	^GET https://[^/]+/	Informational: ZAP asks for a second look at UniFi OS's Cache-Control headers, which Ubiquiti sets.
 zap	10049	^GET https://[^/]+/	Informational: ZAP notes which of UniFi OS's responses a cache may store, as Ubiquiti's headers set them.
+zap	90022	^GET https://[^/]+/api/wireless-scan$	To the signed-in owner, UniFi OS's API answers a request for a wireless scan, which a server has no radio for, with its error text.
+zap	10096	^GET https://[^/]+/api/system$	The signed-in owner's system information carries Unix timestamps, such as when the system started.
+nuclei	tech-detect:nginx|waf-detect:nginxgeneric|tls-version|unifi-os-panel|ssl-dns-names	.+	Informational: nuclei names the web server (nginx), the TLS version, the names in UniFi OS's certificate and its sign-in page.
+nuclei	http-missing-security-headers:.+	.+	UniFi OS's web interface, served as Ubiquiti ships it, sets none of these headers.
+nuclei	weak-hsts-detect|xss-deprecated-header	.+	Headers Ubiquiti's nginx sets: Strict-Transport-Security for 180 days, and the old X-XSS-Protection header.
+nuclei	self-signed-ssl	.+	UniFi OS serves the self-signed certificate it makes for each install until its owner installs one in UniFi OS's settings.
+nikto	999993	^GET :443/	UniFi OS's self-signed certificate names unifi.local and localhost, not the address a scanner reaches it at, until its owner installs one in UniFi OS's settings.
+nikto	013587	^GET :(80|443)/	UniFi OS's web interface, served as Ubiquiti ships it, sets no Content-Security-Policy or Permissions-Policy header.
+nikto	999100	^GET :(80|443)/	UniFi OS's API adds an x-response-time header to its answers.
+nikto	002739|002743|002756|0072(0[3-9]|1[0-5])|007303	^GET :(80|443)/(\.(htpasswd|bash_history|sh_history)|[A-Za-z]+\.(json|jsp))$	Not there: UniFi OS's nginx answers every path it has no file for with its web interface's index page (try_files $uri $uri/ @uos-proxy /index.html, in /usr/share/unifi-core/http/site-setup.uosserver.conf before setup and shared-post-setup-server.conf after), which nikto takes for the file it probed.

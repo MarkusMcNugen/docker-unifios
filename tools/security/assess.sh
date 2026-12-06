@@ -144,8 +144,9 @@ cookies() {
     printf '%s\n' "$1" | tr -d '\r' | grep -i '^set-cookie:' | sed 's/^set-cookie: *//I; s/;.*//' \
         | grep -v '=$' | paste -sd ';' | sed 's/;/; /g'
 }
-# uos_ping: the HTTP status UniFi OS's /api/ping gives inside the container.
-uos_ping() { "$ENGINE" exec "$NAME" curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1/api/ping 2>/dev/null; }
+# uos_ping: the HTTP status UniFi OS's /api/ping gives inside the container,
+# asked over https, since once set up UniFi OS sends http to https.
+uos_ping() { "$ENGINE" exec "$NAME" curl -sk -o /dev/null -w '%{http_code}' https://127.0.0.1/api/ping 2>/dev/null; }
 
 step "start"
 if [[ ${CGROUP_MODE:-podman} == podman ]]; then MODE+=(-v "$WORK/journal:/var/log/journal"); fi
