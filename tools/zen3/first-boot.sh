@@ -3,8 +3,10 @@
 # with NET_ADMIN, NET_RAW and appdata at /unifios, its cgroup tree as
 # CGROUP_MODE below sets up, wait for the unpack and for systemd, then check
 # UniFi OS's health, its listening sockets and systemd's bounding set, a
-# restart that must not unpack again, and a recreate that must reuse the
-# cached installer. Prints PASS, FAIL and INFO lines; the container, the
+# restart that must not unpack again, a recreate that must reuse the cached
+# installer, a marker naming another build that must clean the root, a
+# tampered cached installer that must be refused and fetched again, and a
+# recreate with UOS_VERSION 6.0.21. Prints PASS, FAIL and INFO lines; the container, the
 # image and the work folder are removed on every exit path. A wait that
 # passes its bound is a FAIL: 1800 s for the first unpack, 900 s for systemd.
 #
@@ -131,5 +133,38 @@ if wait_log 'starting UniFi OS Server' 1800 && "$ENGINE" logs "$NAME" 2>&1 | gre
 else
     result FAIL "a recreated container reuses the cached installer" "$("$ENGINE" logs "$NAME" 2>&1 | grep -E '^unifios:' | tail -n 3 | tr '\n' ' ')"
 fi
+# as_owner COMMAND: runs a host command on files the container's root owns,
+# which under rootless podman belong to a mapped user.
+as_owner() {
+    if [ "$ENGINE" = podman ]; then podman unshare "$@"; else "$@"; fi
+}
+
+"$ENGINE" exec "$NAME" sed -i 's/"sha256": "[0-9a-f]*"/"sha256": "0000"/' /.unifios/state/installed.json
+"$ENGINE" restart -t 120 "$NAME" >/dev/null 2>&1
+if wait_log 'removing the previous unpack' 300 && wait_log 'starting UniFi OS Server' 1800; then
+    result PASS "a marker naming another build cleans the root and unpacks again" "$("$ENGINE" logs "$NAME" 2>&1 | grep -E 'unpacked:' | tail -n 1)"
+else
+    result FAIL "a marker naming another build cleans the root and unpacks again" "$("$ENGINE" logs "$NAME" 2>&1 | grep -E '^unifios:' | tail -n 3 | tr '\n' ' ')"
+fi
+
+"$ENGINE" rm -f "$NAME" >/dev/null 2>&1
+cached=$(as_owner sh -c "ls $WORK/appdata/cache/installers/unifi-os-server-*" 2>/dev/null | head -n 1)
+as_owner sh -c "printf 'tampered' | dd of='$cached' bs=1 seek=4096 conv=notrunc 2>/dev/null"
+start || { result FAIL "container starts after tampering" "$ENGINE run failed"; exit 1; }
+if wait_log 'starting UniFi OS Server' 1800 && "$ENGINE" logs "$NAME" 2>&1 | grep -q 'does not match; downloading it again'; then
+    result PASS "a tampered cached installer is refused and downloaded again" "$("$ENGINE" logs "$NAME" 2>&1 | grep -E 'installer verified' | tail -n 1)"
+else
+    result FAIL "a tampered cached installer is refused and downloaded again" "$("$ENGINE" logs "$NAME" 2>&1 | grep -E '^unifios:' | tail -n 3 | tr '\n' ' ')"
+fi
+
+"$ENGINE" rm -f "$NAME" >/dev/null 2>&1
+VERSION=6.0.21
+start || { result FAIL "container starts with another version" "$ENGINE run failed"; exit 1; }
+if wait_log 'starting UniFi OS Server 6.0.21' 1800; then
+    result PASS "a recreate with UOS_VERSION 6.0.21 installs 6.0.21" "$("$ENGINE" logs "$NAME" 2>&1 | grep -E 'unpacked:' | tail -n 1)"
+else
+    result FAIL "a recreate with UOS_VERSION 6.0.21 installs 6.0.21" "$("$ENGINE" logs "$NAME" 2>&1 | grep -E '^unifios:' | tail -n 3 | tr '\n' ' ')"
+fi
+
 echo "RESULT $FAILED failed"
 [ "$FAILED" -eq 0 ]
