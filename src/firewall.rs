@@ -167,24 +167,44 @@ fn bound_beyond_loopback(table: &str, state: &str) -> Result<Option<String>> {
     Ok(None)
 }
 
-/// Why this network namespace is shared, or None when it is the container's
-/// own: a device with hardware behind it, or a socket listening beyond
-/// loopback before UniFi OS has started anything.
-pub fn shared_namespace() -> Result<Option<String>> {
-    let net = Path::new("/sys/class/net");
+/// The first network interface in `net` (a /sys/class/net) with hardware
+/// behind it. Interfaces are folders there; a file beside them, such as the
+/// bonding driver's bonding_masters, is not an interface.
+fn hardware_interface(net: &Path) -> Result<Option<String>> {
     for entry in fs::read_dir(net).context(|| format!("list {}", net.display()))? {
-        let entry = entry.context(|| format!("list {}", net.display()))?;
-        let device = entry.path().join("device");
+        let path = entry.context(|| format!("list {}", net.display()))?.path();
+        match fs::metadata(&path) {
+            Ok(meta) if meta.is_dir() => {}
+            Ok(_) => continue,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+            Err(error) => return Err(Error::new(format!("{}: {error}", path.display()))),
+        }
+        let device = path.join("device");
         match fs::symlink_metadata(&device) {
             Ok(_) => {
-                return Ok(Some(format!(
-                    "network device {} has hardware behind it",
-                    entry.file_name().to_string_lossy()
-                )));
+                return Ok(Some(
+                    path.file_name()
+                        .map(|name| name.to_string_lossy().into_owned())
+                        .ok_or_else(|| {
+                            Error::new(format!("{} names no interface", path.display()))
+                        })?,
+                ));
             }
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
             Err(error) => return Err(Error::new(format!("{}: {error}", device.display()))),
         }
+    }
+    Ok(None)
+}
+
+/// Why this network namespace is shared, or None when it is the container's
+/// own: a device with hardware behind it, or a socket listening beyond
+/// loopback before UniFi OS has started anything.
+pub fn shared_namespace() -> Result<Option<String>> {
+    if let Some(name) = hardware_interface(Path::new("/sys/class/net"))? {
+        return Ok(Some(format!(
+            "network device {name} has hardware behind it"
+        )));
     }
     for (file, state) in [
         ("/proc/net/tcp", "0A"),
@@ -308,6 +328,21 @@ mod tests {
             .collect();
         assert!(is_loopback(proc_address(&words).unwrap()));
         assert!(proc_address("123").is_err());
+    }
+
+    #[test]
+    fn finds_hardware_interfaces_and_skips_files() {
+        use std::os::unix::fs::symlink;
+
+        let net = crate::scratch::folder("net");
+        fs::create_dir(net.join("lo")).unwrap();
+        fs::create_dir(net.join("eth0")).unwrap();
+        fs::write(net.join("bonding_masters"), "bond0\n").unwrap();
+        assert_eq!(hardware_interface(&net).unwrap(), None);
+        fs::create_dir(net.join("eno1")).unwrap();
+        symlink("../../devices/pci0000:00", net.join("eno1").join("device")).unwrap();
+        assert_eq!(hardware_interface(&net).unwrap().as_deref(), Some("eno1"));
+        fs::remove_dir_all(&net).unwrap();
     }
 
     #[test]
