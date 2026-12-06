@@ -1,8 +1,8 @@
 #!/bin/sh
 # First-boot test of the docker-unifios image under rootless podman: build
-# the image, start it as the Unraid template does (private cgroup namespace,
-# SYS_ADMIN for the bootstrapper, NET_ADMIN, NET_RAW, tmpfs for /run and
-# /tmp, appdata at /unifios), wait for the unpack and for systemd, then check
+# the image, start it with NET_ADMIN, NET_RAW and appdata at /unifios, its
+# cgroup tree as CGROUP_MODE below sets up, wait for the unpack and for
+# systemd, then check
 # UniFi OS's health, its listening sockets and systemd's bounding set, a
 # restart that must not unpack again, and a recreate that must reuse the
 # cached installer. Prints PASS, FAIL and INFO lines; the container, the
@@ -45,10 +45,16 @@ wait_log() {
     return 1
 }
 
+# CGROUP_MODE podman (the default) lets podman give systemd a writable cgroup
+# tree, as Ubiquiti's own launcher does; rootless podman cannot remount one.
+# CGROUP_MODE docker starts it as Docker does, for rootful engines.
 start() {
-    podman run -d --name "$NAME" --hostname unifios-test --cgroupns=private \
-        --cap-add SYS_ADMIN --cap-add NET_ADMIN --cap-add NET_RAW \
-        --tmpfs /run:exec --tmpfs /run/lock --tmpfs /tmp:exec \
+    case ${CGROUP_MODE:-podman} in
+        podman) set -- --systemd=always ;;
+        docker) set -- --cgroupns=private --cap-add SYS_ADMIN --tmpfs /run:exec --tmpfs /run/lock --tmpfs /tmp:exec ;;
+        *) echo "CGROUP_MODE is podman or docker" >&2; return 1 ;;
+    esac
+    podman run -d --name "$NAME" --hostname unifios-test "$@" --cap-add NET_ADMIN --cap-add NET_RAW \
         -v "$WORK/appdata:/unifios" -e UOS_VERSION="$VERSION" "$TAG" >/dev/null
 }
 
