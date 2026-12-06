@@ -7,6 +7,7 @@
 //! unpack, `none` keeps Ubiquiti's packages as shipped, and `latest` has apt
 //! install Debian's newest fixes at each start.
 
+use std::ffi::OsString;
 use std::fs;
 use std::io;
 use std::os::unix::fs::PermissionsExt;
@@ -22,11 +23,12 @@ const SNAPSHOT: &str = include_str!("../catalog/debian.json");
 /// The script dpkg and apt ask before starting a service; exit status 101
 /// refuses every start, since nothing may start before systemd does.
 const POLICY: &str = "/usr/sbin/policy-rc.d";
-/// Ubiquiti's dpkg hook, which runs its status script through systemd-cat
-/// and so fails until journald runs, and where it is held meanwhile, outside
-/// dpkg's configuration folder.
-const STATUS_HOOK: &str = "/etc/dpkg/dpkg.cfg.d/015-ubnt-dpkg-status";
-const STATUS_HOOK_HELD: &str = "/etc/dpkg/015-ubnt-dpkg-status.held";
+/// dpkg's configuration folder. Ubiquiti's hooks there run their scripts
+/// through systemd-cat, which fails until journald runs, so each file that
+/// names systemd-cat is held in HOOKS_HELD, outside it, while dpkg runs
+/// before systemd.
+const DPKG_CONFIG: &str = "/etc/dpkg/dpkg.cfg.d";
+const HOOKS_HELD: &str = "/etc/dpkg/held-by-unifios";
 /// The PATH dpkg and apt-get run with: dpkg refuses to work unless it finds
 /// ldconfig and start-stop-daemon, which live in the sbin folders.
 const SYSTEM_PATH: &str = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
@@ -114,9 +116,55 @@ fn sources(update: &Update) -> Result<Vec<String>> {
     )))
 }
 
+/// Moves each file in `config` that names systemd-cat into `held`, and
+/// returns their names.
+fn hold_journal_hooks(config: &Path, held: &Path) -> Result<Vec<OsString>> {
+    let entries = match fs::read_dir(config) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => return Err(Error::new(format!("{}: {error}", config.display()))),
+    };
+    let mut names = Vec::new();
+    for entry in entries {
+        let entry = entry.context(|| format!("list {}", config.display()))?;
+        let path = entry.path();
+        if !entry
+            .file_type()
+            .context(|| format!("inspect {}", path.display()))?
+            .is_file()
+        {
+            continue;
+        }
+        let text = fs::read(&path).context(|| format!("read {}", path.display()))?;
+        if text
+            .windows(b"systemd-cat".len())
+            .any(|w| w == b"systemd-cat")
+        {
+            fs::create_dir_all(held).context(|| format!("create {}", held.display()))?;
+            fs::rename(&path, held.join(entry.file_name()))
+                .context(|| format!("hold {} aside", path.display()))?;
+            names.push(entry.file_name());
+        }
+    }
+    Ok(names)
+}
+
+/// Puts the files `hold_journal_hooks` moved back into `config`.
+fn restore_journal_hooks(config: &Path, held: &Path, names: &[OsString]) -> Result<()> {
+    for name in names {
+        fs::rename(held.join(name), config.join(name))
+            .context(|| format!("put {} back", config.join(name).display()))?;
+    }
+    if !names.is_empty() {
+        fs::remove_dir(held).context(|| format!("remove {}", held.display()))?;
+    }
+    Ok(())
+}
+
 /// Runs `run` as dpkg and apt need before systemd starts: a policy-rc.d that
 /// refuses every service start is put in place unless the root already has
-/// one, and Ubiquiti's status hook is held aside; both are undone afterwards.
+/// one, and Ubiquiti's journald hooks are held aside; both are undone
+/// afterwards.
 fn before_systemd<T>(run: impl FnOnce() -> T) -> Result<T> {
     let policy = Path::new(POLICY);
     let placed = match fs::symlink_metadata(policy) {
@@ -129,19 +177,9 @@ fn before_systemd<T>(run: impl FnOnce() -> T) -> Result<T> {
         }
         Err(error) => return Err(Error::new(format!("{POLICY}: {error}"))),
     };
-    let held = match fs::symlink_metadata(STATUS_HOOK) {
-        Ok(_) => {
-            fs::rename(STATUS_HOOK, STATUS_HOOK_HELD)
-                .context(|| format!("hold {STATUS_HOOK} aside"))?;
-            true
-        }
-        Err(error) if error.kind() == io::ErrorKind::NotFound => false,
-        Err(error) => return Err(Error::new(format!("{STATUS_HOOK}: {error}"))),
-    };
+    let held = hold_journal_hooks(Path::new(DPKG_CONFIG), Path::new(HOOKS_HELD))?;
     let outcome = run();
-    if held {
-        fs::rename(STATUS_HOOK_HELD, STATUS_HOOK).context(|| format!("put {STATUS_HOOK} back"))?;
-    }
+    restore_journal_hooks(Path::new(DPKG_CONFIG), Path::new(HOOKS_HELD), &held)?;
     if placed {
         fs::remove_file(policy).context(|| format!("remove {POLICY}"))?;
     }
@@ -272,5 +310,27 @@ mod tests {
             }
         }
         assert!(updates_for("0.0.0", "linux-x64").unwrap().is_empty());
+    }
+
+    #[test]
+    fn holds_only_the_hooks_that_run_through_systemd_cat_and_puts_them_back() {
+        let dir = crate::scratch::folder("dpkg-hooks");
+        let config = dir.join("dpkg.cfg.d");
+        let held = dir.join("held");
+        fs::create_dir_all(&config).unwrap();
+        fs::write(
+            config.join("015-ubnt-dpkg-status"),
+            "pre-invoke=/usr/bin/systemd-cat -t ubnt-dpkg-status /sbin/ubnt-dpkg-status-pre\n",
+        )
+        .unwrap();
+        fs::write(config.join("excludes"), "path-exclude=/usr/share/doc/*\n").unwrap();
+        let names = hold_journal_hooks(&config, &held).unwrap();
+        assert_eq!(names, vec![OsString::from("015-ubnt-dpkg-status")]);
+        assert!(!config.join("015-ubnt-dpkg-status").exists());
+        assert!(config.join("excludes").exists());
+        restore_journal_hooks(&config, &held, &names).unwrap();
+        assert!(config.join("015-ubnt-dpkg-status").exists());
+        assert!(!held.exists());
+        fs::remove_dir_all(&dir).unwrap();
     }
 }
