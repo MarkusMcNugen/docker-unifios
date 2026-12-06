@@ -9,3 +9,4 @@
 - One appdata folder for UniFi OS's data and the installer cache; a machine ID of its own for each install.
 - An older build is refused over data a newer one has run on, unless `UNIFIOS_ALLOW_DOWNGRADE` is true.
 - A wiki of how-to, explanation and reference pages, in `wiki/`.
+- Each build's tested Debian security updates are installed before UniFi OS starts, checked against pinned SHA-256s; when one cannot be had, UniFi OS starts on Ubiquiti's packages.

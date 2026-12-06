@@ -19,6 +19,7 @@ The image holds no Ubiquiti code. UniFi OS runs under systemd with SYS_ADMIN dro
 - systemd runs without SYS_ADMIN, which the start uses once to make the container's cgroup tree writable. Only sudo and D-Bus's helper keep setuid bits, and Debian's daily apt timers are masked.
 - One appdata folder holds UniFi OS's data and the installer cache, across restarts, recreates and updates. Each install has a machine ID of its own.
 - An older build is refused over data a newer one has run on, unless `UNIFIOS_ALLOW_DOWNGRADE=true`.
+- Each build's tested Debian security updates are downloaded from Debian, checked against the SHA-256 the image pins, and installed before UniFi OS starts. When one cannot be had, none is installed and UniFi OS starts on Ubiquiti's packages.
 
 ## Quick start
 
