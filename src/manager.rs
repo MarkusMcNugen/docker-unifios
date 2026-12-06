@@ -1,0 +1,334 @@
+//! The UOS Server Manager: the peer UniFi Core expects on its supervisor
+//! WebSocket, which Ubiquiti's own launcher plays on a host. It runs inside
+//! the container as a systemd service, reaches UniFi Core through nginx at
+//! wss://127.0.0.1:11084/api/ws/supervisor with the per-start token UniFi
+//! Core hands out on 127.0.0.1:11081, and trusts only the certificate in
+//! UniFi Core's own config folder. It answers UniFi Core's requests and
+//! keeps the latest state UniFi OS reports in appdata.
+
+use std::convert::Infallible;
+use std::fs;
+use std::net::TcpStream;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::Arc;
+use std::thread::sleep;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
+use rustls::crypto::{CryptoProvider, verify_tls12_signature, verify_tls13_signature};
+use rustls::pki_types::pem::PemObject;
+use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
+use rustls::{ClientConfig, ClientConnection, DigitallySignedStruct, SignatureScheme, StreamOwned};
+use serde_json::{Value, json};
+use tungstenite::client::IntoClientRequest;
+use tungstenite::http::HeaderValue;
+
+use crate::error::{Context, Error, Result};
+use crate::log;
+use crate::ucp4::{self, Body, Decoder, Message};
+
+const TOKEN_URL: &str = "http://127.0.0.1:11081/api/supervisor/token";
+const SOCKET_URL: &str = "wss://127.0.0.1:11084/api/ws/supervisor";
+const SOCKET_ADDRESS: &str = "127.0.0.1:11084";
+const CERTIFICATE: &str = "/data/unifi-core/config/unifi-core.crt";
+const WEB_PORT: u16 = 443;
+/// UCP4's error code for a message it has no handler for.
+const UNSUPPORTED: u64 = 1002;
+/// The events whose latest body is kept in appdata as uos-<event>.json.
+const KEPT_EVENTS: [&str; 2] = ["systemState", "runnableStateChanged"];
+
+/// Accepts exactly one certificate: UniFi Core's own, read from its config.
+#[derive(Debug)]
+struct Pinned {
+    certificate: CertificateDer<'static>,
+    provider: Arc<CryptoProvider>,
+}
+
+impl ServerCertVerifier for Pinned {
+    fn verify_server_cert(
+        &self,
+        end_entity: &CertificateDer<'_>,
+        _intermediates: &[CertificateDer<'_>],
+        _server_name: &ServerName<'_>,
+        _ocsp_response: &[u8],
+        _now: UnixTime,
+    ) -> std::result::Result<ServerCertVerified, rustls::Error> {
+        if end_entity.as_ref() == self.certificate.as_ref() {
+            Ok(ServerCertVerified::assertion())
+        } else {
+            Err(rustls::Error::General(
+                "the supervisor socket's certificate is not UniFi Core's".into(),
+            ))
+        }
+    }
+
+    fn verify_tls12_signature(
+        &self,
+        message: &[u8],
+        cert: &CertificateDer<'_>,
+        dss: &DigitallySignedStruct,
+    ) -> std::result::Result<HandshakeSignatureValid, rustls::Error> {
+        verify_tls12_signature(
+            message,
+            cert,
+            dss,
+            &self.provider.signature_verification_algorithms,
+        )
+    }
+
+    fn verify_tls13_signature(
+        &self,
+        message: &[u8],
+        cert: &CertificateDer<'_>,
+        dss: &DigitallySignedStruct,
+    ) -> std::result::Result<HandshakeSignatureValid, rustls::Error> {
+        verify_tls13_signature(
+            message,
+            cert,
+            dss,
+            &self.provider.signature_verification_algorithms,
+        )
+    }
+
+    fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
+        self.provider
+            .signature_verification_algorithms
+            .supported_schemes()
+    }
+}
+
+type Socket = tungstenite::WebSocket<StreamOwned<ClientConnection, TcpStream>>;
+
+fn token() -> Result<String> {
+    let mut answer = ureq::get(TOKEN_URL)
+        .call()
+        .context(|| format!("ask {TOKEN_URL}"))?;
+    let token = answer
+        .body_mut()
+        .read_to_string()
+        .context(|| format!("read {TOKEN_URL}"))?;
+    let token = token.trim().trim_matches('"').to_string();
+    if token.is_empty() {
+        return Err(Error::new(format!("{TOKEN_URL} gave no token")));
+    }
+    Ok(token)
+}
+
+fn connect(token: &str) -> Result<Socket> {
+    let pem = fs::read(CERTIFICATE).context(|| format!("read {CERTIFICATE}"))?;
+    let certificate = CertificateDer::from_pem_slice(&pem)
+        .context(|| format!("read the certificate in {CERTIFICATE}"))?;
+    let provider = CryptoProvider::get_default()
+        .ok_or_else(|| Error::new("no TLS provider is installed"))?
+        .clone();
+    let verifier = Arc::new(Pinned {
+        certificate,
+        provider,
+    });
+    let config = ClientConfig::builder()
+        .dangerous()
+        .with_custom_certificate_verifier(verifier)
+        .with_no_client_auth();
+    let name = ServerName::try_from("127.0.0.1")
+        .context(|| "name the supervisor socket's host".to_string())?;
+    let connection = ClientConnection::new(Arc::new(config), name)
+        .context(|| "start TLS to the supervisor socket".to_string())?;
+    let tcp =
+        TcpStream::connect(SOCKET_ADDRESS).context(|| format!("connect to {SOCKET_ADDRESS}"))?;
+    let mut request = SOCKET_URL
+        .into_client_request()
+        .context(|| format!("build a request for {SOCKET_URL}"))?;
+    request.headers_mut().insert(
+        "Authorization",
+        HeaderValue::from_str(&format!("Bearer {token}"))
+            .context(|| "put the token in a header".to_string())?,
+    );
+    let (socket, _response) =
+        tungstenite::client::client(request, StreamOwned::new(connection, tcp))
+            .map_err(|error| Error::new(format!("open {SOCKET_URL}: {error}")))?;
+    Ok(socket)
+}
+
+fn now_ms() -> Result<u64> {
+    let since = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .context(|| "read the clock".to_string())?;
+    u64::try_from(since.as_millis()).context(|| "the time in milliseconds".to_string())
+}
+
+fn answer(id: &Value, result: std::result::Result<Value, String>) -> Result<Message> {
+    let (body, error, code) = match result {
+        Ok(body) => (body, Value::Null, 0),
+        Err(text) => (json!({}), Value::String(text), 1),
+    };
+    Ok(Message {
+        header: json!({"id": id, "type": "response", "timestamp": now_ms()?, "error": error, "errorCode": code}),
+        body: Body::Json(body),
+    })
+}
+
+/// The container's CPU count, memory and appdata space, reported as fixed:
+/// Docker sets them, so UniFi OS cannot change them from inside.
+fn resources(appdata: &Path) -> Result<Value> {
+    let cpus = std::thread::available_parallelism()
+        .context(|| "count the CPUs".to_string())?
+        .get();
+    let meminfo =
+        fs::read_to_string("/proc/meminfo").context(|| "read /proc/meminfo".to_string())?;
+    let total_kb: u64 = meminfo
+        .lines()
+        .find_map(|line| line.strip_prefix("MemTotal:"))
+        .ok_or_else(|| Error::new("/proc/meminfo has no MemTotal"))?
+        .trim()
+        .trim_end_matches("kB")
+        .trim()
+        .parse()
+        .context(|| "read MemTotal".to_string())?;
+    let limit = match fs::read_to_string("/sys/fs/cgroup/memory.max") {
+        Ok(text) if text.trim() == "max" => None,
+        Ok(text) => Some(
+            text.trim()
+                .parse::<u64>()
+                .context(|| "read memory.max".to_string())?,
+        ),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+        Err(error) => return Err(Error::new(format!("/sys/fs/cgroup/memory.max: {error}"))),
+    };
+    let ram_mb = match limit {
+        Some(bytes) => bytes.min(total_kb * 1024) >> 20,
+        None => total_kb >> 10,
+    };
+    let stat = rustix::fs::statvfs(appdata).context(|| format!("measure {}", appdata.display()))?;
+    let storage_gb = (stat.f_blocks * stat.f_frsize) >> 30;
+    let cpus = u64::try_from(cpus).context(|| "the CPU count".to_string())?;
+    let fixed = |n: u64| json!({"min": n, "max": n, "current": n});
+    Ok(json!({"cpus": fixed(cpus), "ramMb": fixed(ram_mb), "storageGb": fixed(storage_gb)}))
+}
+
+/// Ends the container through systemd once the answer has gone out; the
+/// container's restart policy decides whether it starts again.
+fn end_container() -> Result<()> {
+    Command::new("systemctl")
+        .arg("poweroff")
+        .spawn()
+        .context(|| "run systemctl poweroff".to_string())?;
+    Ok(())
+}
+
+fn request(appdata: &Path, action: &str) -> std::result::Result<Value, String> {
+    match action {
+        "firmwareUpdateToken" | "firmwareReleaseChannel" | "exportSupportData" => Ok(json!({})),
+        "getResources" => resources(appdata).map_err(|error| error.to_string()),
+        "getPorts" => Ok(json!({"webPort": WEB_PORT})),
+        "setResources" | "setPorts" => Err(
+            "the container's CPU, memory and ports are set in its Docker settings, not from UniFi OS"
+                .to_string(),
+        ),
+        "restart" | "poweroff" => end_container()
+            .map(|()| json!({}))
+            .map_err(|error| error.to_string()),
+        "hasLegacyNet" => Ok(json!({"hasLegacyNet": false})),
+        "legacyNetBackup" => Ok(json!({"backupCreated": false,
+            "error": "importing a classic controller's backup is not available in this image yet; restore it in UniFi Network"})),
+        "firmwareUpdate" | "resetToDefaults" => Err(format!(
+            "{action} is not available in this image yet; change UOS_VERSION or the container instead"
+        )),
+        other => Err(format!("{other} has no handler in this manager")),
+    }
+}
+
+/// Keeps the latest body of each event in `KEPT_EVENTS` in appdata.
+fn record_event(appdata: &Path, name: &str, body: &Body) -> Result<()> {
+    if !KEPT_EVENTS.contains(&name) {
+        return Ok(());
+    }
+    let Body::Json(value) = body else {
+        return Err(Error::new(format!("{name} came without a JSON body")));
+    };
+    let path = appdata.join(format!("uos-{name}.json"));
+    let bytes = serde_json::to_vec_pretty(&json!({"at": now_ms()?, "body": value}))
+        .context(|| format!("write {}", path.display()))?;
+    let partial = path.with_extension("json.partial");
+    fs::write(&partial, bytes).context(|| format!("write {}", partial.display()))?;
+    fs::rename(&partial, &path).context(|| format!("write {}", path.display()))
+}
+
+fn respond(appdata: &Path, message: &Message) -> Result<Option<Message>> {
+    let field = |name: &str| message.header.get(name).and_then(Value::as_str);
+    let id = message
+        .header
+        .get("id")
+        .ok_or_else(|| Error::new(format!("a message names no id: {}", message.header)))?;
+    match field("type") {
+        Some("request") => {
+            let action = field("action").ok_or_else(|| Error::new("a request names no action"))?;
+            let result = request(appdata, action);
+            if let Err(text) = &result {
+                log(&format!("manager: {action}: {text}"));
+            }
+            Ok(Some(answer(id, result)?))
+        }
+        Some("event") => {
+            let name = field("name").ok_or_else(|| Error::new("an event names no name"))?;
+            record_event(appdata, name, &message.body)?;
+            Ok(None)
+        }
+        Some("error") => {
+            log(&format!("manager: UniFi Core reported {}", message.header));
+            Ok(None)
+        }
+        Some(other) => Ok(Some(Message {
+            header: json!({"id": id, "type": "error", "timestamp": now_ms()?, "errorCode": UNSUPPORTED,
+                "error": format!("{other} is not handled by this manager")}),
+            body: Body::Text(String::new()),
+        })),
+        None => Err(Error::new("a message names no type")),
+    }
+}
+
+fn serve(appdata: &Path, socket: &mut Socket) -> Result<()> {
+    let mut decoder = Decoder::default();
+    loop {
+        let frame = socket
+            .read()
+            .map_err(|error| Error::new(format!("read the supervisor socket: {error}")))?;
+        let bytes = match frame {
+            tungstenite::Message::Binary(bytes) => bytes.to_vec(),
+            tungstenite::Message::Text(text) => text.as_bytes().to_vec(),
+            tungstenite::Message::Close(_) => return Ok(()),
+            tungstenite::Message::Ping(_)
+            | tungstenite::Message::Pong(_)
+            | tungstenite::Message::Frame(_) => continue,
+        };
+        for message in decoder.feed(&bytes)? {
+            if let Some(reply) = respond(appdata, &message)? {
+                socket
+                    .send(tungstenite::Message::Binary(
+                        ucp4::encode(&reply, false)?.into(),
+                    ))
+                    .map_err(|error| {
+                        Error::new(format!("answer on the supervisor socket: {error}"))
+                    })?;
+            }
+        }
+    }
+}
+
+/// Connects to UniFi Core and serves it, connecting again whenever the
+/// socket closes or UniFi Core restarts with a new token.
+pub fn run(appdata: PathBuf) -> Result<Infallible> {
+    loop {
+        let outcome = token()
+            .and_then(|token| connect(&token))
+            .and_then(|mut socket| {
+                log("manager: connected to UniFi Core's supervisor socket");
+                serve(&appdata, &mut socket)
+            });
+        match outcome {
+            Ok(()) => log("manager: UniFi Core closed the supervisor socket"),
+            Err(error) => log(&format!("manager: {error}")),
+        }
+        sleep(Duration::from_secs(5));
+    }
+}

@@ -1,8 +1,9 @@
 //! docker-unifios: the first process of a container that runs Ubiquiti's
 //! UniFi OS Server. `unifios boot`, the default, installs the chosen build
-//! from Ubiquiti's own installer and starts it. `unifios verify INSTALLER
-//! WORKDIR` checks an installer's archive, its CRCs and every image blob's
-//! digest without installing anything.
+//! from Ubiquiti's own installer and starts it. `unifios manager` is the UOS
+//! Server Manager UniFi Core talks to, run by systemd inside the container.
+//! `unifios verify INSTALLER WORKDIR` checks an installer's archive, its
+//! CRCs and every image blob's digest without installing anything.
 
 mod boot;
 mod catalog;
@@ -10,8 +11,10 @@ mod error;
 mod fetch;
 mod firewall;
 mod layout;
+mod manager;
 mod oci;
 mod system;
+mod ucp4;
 mod unpack;
 mod uuid;
 mod zipread;
@@ -84,9 +87,12 @@ fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let result = match args.first().map(String::as_str) {
         None | Some("boot") => boot::run().map(|never| match never {}),
+        Some("manager") => boot::appdata()
+            .and_then(manager::run)
+            .map(|never| match never {}),
         Some("verify") => verify(&args[1..]),
         Some(other) => Err(Error::new(format!(
-            "unknown command {other}; commands: boot, verify"
+            "unknown command {other}; commands: boot, manager, verify"
         ))),
     };
     match result {

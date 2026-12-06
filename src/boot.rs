@@ -549,6 +549,45 @@ fn guard_network() -> Result<()> {
     Ok(())
 }
 
+/// The appdata folder: UNIFIOS_APPDATA, or /unifios.
+pub fn appdata() -> Result<PathBuf> {
+    Ok(PathBuf::from(
+        setting("UNIFIOS_APPDATA")?.unwrap_or_else(|| "/unifios".to_string()),
+    ))
+}
+
+const MANAGER_UNIT: &str = "/etc/systemd/system/unifios-manager.service";
+const MANAGER_WANTS: &str = "/etc/systemd/system/multi-user.target.wants/unifios-manager.service";
+
+/// Installs and enables the UOS Server Manager's systemd service, or removes
+/// it when UNIFIOS_MANAGER is false.
+fn install_manager(appdata: &Path) -> Result<()> {
+    if !flag("UNIFIOS_MANAGER", true)? {
+        remove_any(Path::new(MANAGER_WANTS))?;
+        remove_any(Path::new(MANAGER_UNIT))?;
+        log("UNIFIOS_MANAGER is false, so the UOS Server Manager does not run");
+        return Ok(());
+    }
+    let folder = appdata.display().to_string();
+    if folder.contains(['"', '\\', '\n', '%', '$']) {
+        return Err(Error::new(format!(
+            "the appdata folder {folder:?} holds a character a systemd unit cannot carry as written"
+        )));
+    }
+    let unit = format!(
+        "[Unit]\nDescription=UOS Server Manager for docker-unifios\nAfter=unifi-core.service nginx.service\n\n\
+         [Service]\nEnvironment=\"UNIFIOS_APPDATA={folder}\"\nExecStart={OWN_DIR}/unifios manager\n\
+         Restart=always\nRestartSec=5\n\n[Install]\nWantedBy=multi-user.target\n"
+    );
+    fs::write(MANAGER_UNIT, unit).context(|| format!("write {MANAGER_UNIT}"))?;
+    let wants = Path::new(MANAGER_WANTS);
+    if let Some(parent) = wants.parent() {
+        fs::create_dir_all(parent).context(|| format!("create {}", parent.display()))?;
+    }
+    remove_any(wants)?;
+    symlink(MANAGER_UNIT, wants).context(|| format!("enable {MANAGER_UNIT}"))
+}
+
 fn major_of(version: &str) -> Result<u32> {
     let major = version
         .split('.')
@@ -566,8 +605,7 @@ pub fn run() -> Result<Infallible> {
         "cgroup tree ready in the {mode:?} namespace; SYS_ADMIN is dropped"
     ));
 
-    let appdata =
-        PathBuf::from(setting("UNIFIOS_APPDATA")?.unwrap_or_else(|| "/unifios".to_string()));
+    let appdata = appdata()?;
     let mut build = catalog::choose(
         setting("UOS_VERSION")?.as_deref(),
         setting("UOS_INSTALLER_URL")?.as_deref(),
@@ -616,6 +654,7 @@ pub fn run() -> Result<Infallible> {
     let uuid = uos_uuid()?;
     set_machine_id(&machine_id(&uuid))?;
     guard_network()?;
+    install_manager(&appdata)?;
     record_last_run(&last_run, &installed.version)?;
 
     let platform = catalog::platform()?;

@@ -43,3 +43,15 @@ reason = "The hashing traits sha1 and sha2 implement."
 [[security_crate]]
 crate = "getrandom"
 reason = "The operating system's random numbers, which the UUID is made from."
+
+[[security_crate]]
+crate = "rand"
+reason = "The secure random numbers the UOS Server Manager's WebSocket client masks its frames with."
+
+[[security_crate]]
+crate = "rand_core"
+reason = "The random-number traits rand builds on."
+
+[[security_crate]]
+crate = "chacha20"
+reason = "The ChaCha stream cipher behind rand's secure generator."
