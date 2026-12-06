@@ -8,7 +8,7 @@ Ubiquiti's UniFi OS Server in one container. It downloads Ubiquiti's own install
 {{< cards >}}
   {{< card link="docs/how-to/" title="How-to" subtitle="One task per page: choosing a build, going back to an older one, building and testing." icon="cog" >}}
   {{< card link="docs/explanation/" title="Explanation" subtitle="What a start does, and what each security measure protects against." icon="book-open" >}}
-  {{< card link="docs/reference/" title="Reference" subtitle="Environment variables, the appdata volume, ports and the firewall's rules." icon="document-text" >}}
+  {{< card link="docs/reference/" title="Reference" subtitle="Environment variables, the appdata volume, ports and the firewall's rules, log lines." icon="document-text" >}}
 {{< /cards >}}
 
 ## Quick links
@@ -16,6 +16,7 @@ Ubiquiti's UniFi OS Server in one container. It downloads Ubiquiti's own install
 - **Picking a build?** [How To Choose A Version](docs/how-to/choose-a-version/), from `latest` to an installer the catalog does not list.
 - **Which ports to publish?** [Ports](docs/reference/ports/), for Docker's bridge, macvlan and host networking.
 - **Refused an older build?** [How To Choose A Version](docs/how-to/choose-a-version/#go-back-to-an-older-build).
+- **The container stopped?** [Log Messages](docs/reference/log-messages/), keyed by the line the start wrote.
 
 ## Wiki contents
 
@@ -34,3 +35,4 @@ Ubiquiti's UniFi OS Server in one container. It downloads Ubiquiti's own install
 - [Environment Variables](docs/reference/environment-variables/) - every variable, its default and what it accepts.
 - [The Appdata Volume](docs/reference/appdata-volume/) - the folders UniFi OS keeps its data in, the installer cache and the image's own records.
 - [Ports](docs/reference/ports/) - what the firewall lets in, what it keeps closed, and its rules.
+- [Log Messages](docs/reference/log-messages/) - the lines a start writes, in order, and what each means.

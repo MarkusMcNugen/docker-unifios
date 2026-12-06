@@ -1,0 +1,95 @@
+---
+title: Log Messages
+weight: 4
+---
+
+The lines a start writes, in the order it writes them. Each begins with `unifios:`; a warning adds `warning:`, and an error, which stops the container, `error:`. UniFi OS's own output follows the last line. Values in angle brackets vary.
+
+## Settings and the build
+
+Every setting is checked before anything changes, so these come first.
+
+| Message | Meaning |
+|---|---|
+| `error: UNIFIOS_FIREWALL is true or false, not "<value>"`, and the same for `UNIFIOS_ALLOW_8443` and `UNIFIOS_ALLOW_DOWNGRADE` | |
+| `error: UOS_SYSTEM_IP "<value>" is not a host name or address` | only letters, digits, `.`, `-` and `:` are taken |
+| `error: UOS_UUID <value> is not a version 5 UUID` | |
+| `error: UOS_VERSION is latest, stable or a version such as 5.1.42: version <value>: <reason>` | |
+| `error: UniFi OS Server <version> is below 5.0.8: Builds before 5.0.8 carry ...` | an exact `UOS_VERSION` below the floor |
+| `error: no UniFi OS Server <version> for <platform> is known; known: <versions>; or give UOS_INSTALLER_URL` | the catalog has no such build for this platform |
+| `error: <host> is not one of Ubiquiti's download servers (fw-download.ubnt.com, fw-download.ui.com, dl.ui.com)` | `UOS_INSTALLER_URL` names another host |
+| `error: <address> is not an https address`, `error: <address> names no plain host` | `UOS_INSTALLER_URL` is not https, or carries a port or credentials |
+| `error: UOS_INSTALLER_SHA256 is not 64 hexadecimal digits`, `error: UOS_INSTALLER_SIZE "<value>": <reason>` | |
+| `error: the installer's file name holds no version; give an exact UOS_VERSION beside UOS_INSTALLER_URL` | |
+| `warning: UniFi OS Server <version> is below 5.0.8: ...; installing it because UOS_INSTALLER_URL names it` | |
+
+## The cgroup tree
+
+| Message | Meaning |
+|---|---|
+| `cgroup tree ready in the Private namespace; SYS_ADMIN is dropped` | the container's own cgroup namespace, remounted read-write when it was read-only; `Host` when the container shares the host's |
+| `the cgroup mount's option <option> is not carried into the remount` | an option of the read-only mount the remount leaves out |
+| `error: remount the container's cgroup tree read-write (start the container with --cap-add SYS_ADMIN, ...): <reason>` | the container lacks SYS_ADMIN |
+| `error: the container shares the host's cgroup namespace but /sys/fs/cgroup is read-only; ...` | |
+| `error: /sys/fs/cgroup is <type>, not cgroup2; ...`, `error: this host uses cgroup v1, ...` | UniFi OS's systemd needs cgroup v2 |
+
+## The downgrade check
+
+| Message | Meaning |
+|---|---|
+| `error: UniFi OS Server <version> last ran on this data and <version> is older, ...` | [How To Choose A Version](../../how-to/choose-a-version/#go-back-to-an-older-build) |
+| `warning: installing UniFi OS Server <version> on data UniFi OS Server <version> last ran on, because UNIFIOS_ALLOW_DOWNGRADE is true` | |
+
+## The installer
+
+| Message | Meaning |
+|---|---|
+| `UniFi OS Server <version> is already unpacked` | a restart: the download and the unpack are skipped, and the start goes on to the address and the identity |
+| `removing the previous unpack from the container's root` | the root holds another build's files |
+| `checking the installer against <address>.sha256sum: <hash>` | an address the catalog does not list, without `UOS_INSTALLER_SHA256` |
+| `using the cached installer <path>` | the installer in `cache/installers` matches |
+| `the cached installer <path> does not match; downloading it again` | |
+| `downloading UniFi OS Server <version> for <platform> from <address>` | with `, resuming at <n> bytes` when an earlier attempt stopped partway |
+| `downloaded <n> of <total> MiB` | every 64 MiB |
+| `installer verified: <n> bytes, SHA-256 <hash>` | the download matched and is in place |
+| `download attempt <n> of 4 failed: <reason>` | the next attempt follows after 2, 4 or 8 s |
+| `error: could not download <address>: <reason>` | the fourth attempt failed |
+
+## The unpack
+
+| Message | Meaning |
+|---|---|
+| `checking and unpacking the image inside the installer` | |
+| `<path> is a volume of its own`, with ` and empty, so it takes the image's files` | a persistent path mapped to a volume of its own |
+| `warning: <path> is a tmpfs the container runtime mounted, so what is kept there is lost at every restart; map a folder to <path> to keep it` | |
+| `applied layer <n> of <m> (<digest>): <n> entries written, <n> whiteouts, <n> left alone` | one line per image layer |
+| `unpacked <n> programs without their setuid and setgid bits: <paths>` | |
+| `warning: <path> has neither a setuid nor a setgid bit`, `warning: this build has no <path>` | sudo or D-Bus's helper is not as the image expects |
+| `masked apt-daily.timer, apt-daily-upgrade.timer` | |
+| `UniFi OS Server <version> is unpacked: <n> entries written, <n> whiteouts applied, <n> left alone` | |
+| `error: neither <path> nor /unifios is a volume; map a host folder to /unifios so UniFi OS keeps its data` | |
+| `error: <path> already holds files and is neither a volume nor linked to <folder>` | |
+| an error naming a CRC-32, a blob's hash or a damaged ZIP record | the installer matched its SHA-256, but its archive or the image inside it is damaged or in a form the bootstrapper does not read |
+
+## The address and the identity
+
+| Message | Meaning |
+|---|---|
+| `UniFi Network will tell devices to inform at <address>` | `UOS_SYSTEM_IP` is set |
+| `set the machine ID made from this install's UOS_UUID` | after each unpack, when the root holds Ubiquiti's fixed machine ID |
+
+## The firewall
+
+| Message | Meaning |
+|---|---|
+| `firewall: inbound tcp <ports> and udp <ports> are open; every other inbound connection is dropped` | [Ports](../ports/) |
+| `UNIFIOS_FIREWALL is false, so no firewall rules are written` | |
+| `no firewall rules are written: network device <name> has hardware behind it, so this network namespace is shared, ...` | host networking, or a namespace that shows a physical device |
+| `no firewall rules are written: <file> lists a socket on <address>, so this network namespace is shared, ...` | a program outside UniFi OS already listens in the namespace; the address is as `/proc/net` writes it |
+| `error: <reason>; UNIFIOS_FIREWALL=false starts UniFi OS without the firewall` | the table could not be written, as when the container lacks NET_ADMIN |
+
+## systemd
+
+| Message | Meaning |
+|---|---|
+| `starting UniFi OS Server <version> with <command>` | the last line; the bootstrapper becomes systemd |
