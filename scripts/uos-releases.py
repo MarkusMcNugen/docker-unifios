@@ -36,7 +36,12 @@ class Unreachable(Exception):
     pass
 
 
+FETCHABLE = ("https://community.ui.com/", "https://community.svc.ui.com/", DOWNLOADS)
+
+
 def fetch(url, data=None, method=None):
+    if not url.startswith(FETCHABLE):
+        raise ValueError(f"{url} is not on Ubiquiti's community or download servers")
     headers = {"User-Agent": USER_AGENT}
     if data is not None:
         headers["Content-Type"] = "application/json"

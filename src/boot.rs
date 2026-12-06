@@ -16,8 +16,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use serde::{Deserialize, Serialize};
-use sha1::{Digest, Sha1};
-use sha2::Sha256;
+use sha2::{Digest, Sha256};
 
 use crate::catalog::{self, Build};
 use crate::error::{Context, Error, Result};
@@ -28,10 +27,6 @@ use crate::{fetch, firewall, layout, log, oci, zipread};
 const OWN_DIR: &str = "/.unifios";
 const OVERLAY_DIR: &str = "/.unifios/overlay";
 const STATE_DIR: &str = "/.unifios/state";
-/// RFC 4122's DNS namespace, which UOS_UUID's version 5 UUID is made in.
-const DNS_NAMESPACE: [u8; 16] = [
-    0x6b, 0xa7, 0xb8, 0x10, 0x9d, 0xad, 0x11, 0xd1, 0x80, 0xb4, 0x00, 0xc0, 0x4f, 0xd4, 0x30, 0xc8,
-];
 
 /// What the container's root holds, written once an unpack has finished.
 #[derive(Debug, Serialize, Deserialize, PartialEq)]
@@ -198,26 +193,6 @@ fn version_in_url(url: &str) -> Option<String> {
         .map(str::to_string)
 }
 
-fn uuid_v5(name: &[u8]) -> String {
-    let mut hasher = Sha1::new();
-    hasher.update(DNS_NAMESPACE);
-    hasher.update(name);
-    let digest = hasher.finalize();
-    let mut bytes = [0u8; 16];
-    bytes.copy_from_slice(&digest[..16]);
-    bytes[6] = (bytes[6] & 0x0f) | 0x50;
-    bytes[8] = (bytes[8] & 0x3f) | 0x80;
-    let hex = data_encoding::HEXLOWER.encode(&bytes);
-    format!(
-        "{}-{}-{}-{}-{}",
-        &hex[0..8],
-        &hex[8..12],
-        &hex[12..16],
-        &hex[16..20],
-        &hex[20..32]
-    )
-}
-
 /// The UOS_UUID this install keeps: the one Ubiquiti's entrypoint saved in
 /// /data/uos_uuid, else UOS_UUID from the settings, else a new version 5
 /// UUID, the version UniFi Network requires.
@@ -242,7 +217,7 @@ fn uos_uuid() -> Result<String> {
     }
     let mut name = [0u8; 32];
     getrandom::fill(&mut name).context(|| "read random bytes for UOS_UUID".to_string())?;
-    Ok(uuid_v5(&name))
+    Ok(crate::uuid::v5(&name))
 }
 
 fn user_ids(user: &str) -> Result<(u32, u32)> {
@@ -684,15 +659,6 @@ mod tests {
     }
 
     #[test]
-    fn makes_version_5_uuids() {
-        let id = uuid_v5(b"name");
-        assert_eq!(id.len(), 36);
-        assert_eq!(id.as_bytes()[14], b'5');
-        assert!(matches!(id.as_bytes()[19], b'8' | b'9' | b'a' | b'b'));
-        assert_eq!(uuid_v5(b"name"), id);
-    }
-
-    #[test]
     fn makes_a_stable_machine_id_shaped_like_systemds() {
         let uuid = "0f5b0c4e-3a4b-5c6d-8e9f-0123456789ab";
         let id = machine_id(uuid);
@@ -726,8 +692,7 @@ mod tests {
 
     #[test]
     fn refuses_an_older_build_on_newer_data_unless_allowed() {
-        let dir = std::env::temp_dir().join(format!("unifios-last-run-{}", std::process::id()));
-        fs::create_dir_all(&dir).unwrap();
+        let dir = crate::scratch::folder("last-run");
         let record = dir.join("last-run.json");
         check_downgrade(&record, "5.1.42", false).unwrap();
         record_last_run(&record, "6.0.24").unwrap();

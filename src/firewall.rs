@@ -123,11 +123,11 @@ fn proc_address(hex: &str) -> Result<IpAddr> {
         8 => Ok(IpAddr::V4(Ipv4Addr::from(word(hex)?))),
         32 => {
             let mut bytes = [0u8; 16];
-            for (n, out) in bytes.chunks_exact_mut(4).enumerate() {
+            for (n, out) in bytes.as_chunks_mut::<4>().0.iter_mut().enumerate() {
                 let chunk = hex
                     .get(n * 8..n * 8 + 8)
                     .ok_or_else(|| Error::new(format!("the socket address {hex}")))?;
-                out.copy_from_slice(&word(chunk)?);
+                *out = word(chunk)?;
             }
             Ok(IpAddr::V6(Ipv6Addr::from(bytes)))
         }
@@ -301,8 +301,10 @@ mod tests {
         assert_eq!(proc_address(&hex).unwrap(), IpAddr::V4(v4));
         let words: String = Ipv6Addr::LOCALHOST
             .octets()
-            .chunks_exact(4)
-            .map(|c| format!("{:08X}", u32::from_ne_bytes([c[0], c[1], c[2], c[3]])))
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|c| format!("{:08X}", u32::from_ne_bytes(*c)))
             .collect();
         assert!(is_loopback(proc_address(&words).unwrap()));
         assert!(proc_address("123").is_err());

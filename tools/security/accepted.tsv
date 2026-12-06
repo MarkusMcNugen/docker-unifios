@@ -1,0 +1,8 @@
+# The findings of tools/security's scanners accepted in docker-unifios, one
+# a line: the tool, the finding's id, where it may occur and the reason,
+# separated by tabs. Where is a regular expression; judge.py says what it is
+# searched in. judge.py fails a run on any other finding.
+semgrep	python.lang.security.audit.dynamic-urllib-use-detected.dynamic-urllib-use-detected	/scripts/check-crate-age\.py:	A test-host script that asks crates.io when each locked crate was published, at addresses built from the crates.io API and a crate name in Cargo.lock; it is not in the image.
+semgrep	python.lang.security.audit.dynamic-urllib-use-detected.dynamic-urllib-use-detected	/scripts/uos-releases\.py:	A release-time script that reads Ubiquiti's release posts; fetch() refuses any address that is not on Ubiquiti's community or download servers over https, and the script is not in the image.
+semgrep	rust.lang.security.insecure-hashes.insecure-hashes	/src/uuid\.rs:	RFC 4122 defines version 5 UUIDs as SHA-1 of a namespace and a name, and UniFi Network requires one for UOS_UUID; nothing relies on SHA-1 resisting collisions.
+semgrep	rust.lang.security.args.args	/src/main\.rs:	The command line chooses between boot and verify; nothing about security depends on it.

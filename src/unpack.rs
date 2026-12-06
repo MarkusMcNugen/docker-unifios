@@ -477,8 +477,7 @@ mod tests {
     fn keeps_setuid_and_setgid_only_on_the_files_the_rules_name() {
         use std::os::unix::fs::MetadataExt;
 
-        let base = std::env::temp_dir().join(format!("unifios-unpack-{}", std::process::id()));
-        remove_any(&base).unwrap();
+        let base = crate::scratch::folder("unpack");
         let root = base.join("root");
         fs::create_dir_all(&root).unwrap();
         let owner = fs::metadata(&base).unwrap();

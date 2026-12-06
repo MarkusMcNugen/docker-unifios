@@ -333,8 +333,7 @@ mod tests {
     }
 
     fn write_temp(bytes: &[u8], tag: &str) -> PathBuf {
-        let path =
-            std::env::temp_dir().join(format!("unifios-zip-test-{tag}-{}", std::process::id()));
+        let path = crate::scratch::folder(&format!("zip-{tag}")).join("archive.zip");
         let mut f = File::create(&path).unwrap();
         f.write_all(bytes).unwrap();
         path
