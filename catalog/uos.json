@@ -10,7 +10,8 @@
       "platform": "linux-x64",
       "url": "https://fw-download.ubnt.com/data/unifi-os-server/e092-linux-x64-6.0.24-505c8a4f-4ea0-58f5-8d6b-51c934151388.24-x64",
       "size": 757100887,
-      "sha256": "521b5ba4c627ad8a67e847a7bc935927db98892c2f93188a8f88f803df1cbcd4"
+      "sha256": "521b5ba4c627ad8a67e847a7bc935927db98892c2f93188a8f88f803df1cbcd4",
+      "network": "10.6.109-36013-1"
     },
     {
       "version": "6.0.24",
@@ -18,7 +19,8 @@
       "platform": "linux-arm64",
       "url": "https://fw-download.ubnt.com/data/unifi-os-server/35c8-linux-arm64-6.0.24-9879694c-4a03-5aaf-97fd-5882a7b19704.24-arm64",
       "size": 744336140,
-      "sha256": "4326751100c0183d9e6703d6f16db752673a7ce5af2e0472b970e153a5f5b829"
+      "sha256": "4326751100c0183d9e6703d6f16db752673a7ce5af2e0472b970e153a5f5b829",
+      "network": "10.6.109-36013-1"
     },
     {
       "version": "6.0.21",
@@ -26,7 +28,8 @@
       "platform": "linux-x64",
       "url": "https://fw-download.ubnt.com/data/unifi-os-server/37c2-linux-x64-6.0.21-f1a1e11d-30fa-4687-94b1-07229690ad6a.21-x64",
       "size": 756530293,
-      "sha256": "f918d5dd015dcda4fcbb1cee5f48a8a029a2bc5d885ed3114cd9b983c71995a7"
+      "sha256": "f918d5dd015dcda4fcbb1cee5f48a8a029a2bc5d885ed3114cd9b983c71995a7",
+      "network": "10.6.109-36013-1"
     },
     {
       "version": "6.0.21",
@@ -34,7 +37,8 @@
       "platform": "linux-arm64",
       "url": "https://fw-download.ubnt.com/data/unifi-os-server/b5e4-linux-arm64-6.0.21-d1ffae05-9398-40a9-bfdf-28cba938ac98.21-arm64",
       "size": 743846886,
-      "sha256": "dee51de9ba1e4a4204c3b0e6a09ecefbc2fcd92959615c8797f517dd285ed057"
+      "sha256": "dee51de9ba1e4a4204c3b0e6a09ecefbc2fcd92959615c8797f517dd285ed057",
+      "network": "10.6.109-36013-1"
     },
     {
       "version": "5.1.42",

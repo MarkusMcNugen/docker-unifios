@@ -18,9 +18,11 @@ read into it, 2 when Ubiquiti's servers could not be reached.
 
 import json
 import re
+import struct
 import sys
 import urllib.error
 import urllib.request
+import zlib
 
 SITE = "https://community.ui.com/releases"
 API = "https://community.svc.ui.com/"
@@ -39,10 +41,10 @@ class Unreachable(Exception):
 FETCHABLE = ("https://community.ui.com/", "https://community.svc.ui.com/", DOWNLOADS)
 
 
-def fetch(url, data=None, method=None):
+def fetch(url, data=None, method=None, extra_headers=None):
     if not url.startswith(FETCHABLE):
         raise ValueError(f"{url} is not on Ubiquiti's community or download servers")
-    headers = {"User-Agent": USER_AGENT}
+    headers = {"User-Agent": USER_AGENT, **(extra_headers or {})}
     if data is not None:
         headers["Content-Type"] = "application/json"
     request = urllib.request.Request(url, data=data, headers=headers, method=method)
@@ -108,6 +110,58 @@ def published_sha256(url):
     return digest
 
 
+def byte_range(url, start, end):
+    """Bytes start to end, both included, of the file at url."""
+    raw, _ = fetch(url, extra_headers={"Range": f"bytes={start}-{end}"})
+    if len(raw) != end - start + 1:
+        raise ValueError(f"{url} answered {len(raw)} bytes for the range {start}-{end}")
+    return raw
+
+
+def bundled_network(url, size):
+    """The unifi package's version in the *.dpkg.status entry of the ZIP
+    appended to the installer at url, read with range requests; None when
+    the installer has no such entry, as 5.x installers have not."""
+    tail_start = max(0, size - 65558)
+    tail = byte_range(url, tail_start, size - 1)
+    end_record = tail.rfind(b"PK\x05\x06")
+    if end_record < 0 or end_record + 22 > len(tail):
+        raise ValueError(f"{url} has no ZIP end record in its last {len(tail)} bytes")
+    cd_size, cd_offset = struct.unpack_from("<II", tail, end_record + 12)
+    cd_start = tail_start + end_record - cd_size
+    if cd_size == 0xFFFFFFFF or cd_offset == 0xFFFFFFFF or cd_start < 0:
+        raise ValueError(f"{url} has a ZIP64 or damaged central directory")
+    prefix = cd_start - cd_offset
+    directory = byte_range(url, cd_start, cd_start + cd_size - 1)
+    pos = 0
+    while pos + 46 <= len(directory):
+        if directory[pos:pos + 4] != b"PK\x01\x02":
+            raise ValueError(f"{url} has a damaged central directory entry at {pos}")
+        method = struct.unpack_from("<H", directory, pos + 10)[0]
+        compressed = struct.unpack_from("<I", directory, pos + 20)[0]
+        name_len, extra_len, comment_len = struct.unpack_from("<HHH", directory, pos + 28)
+        local = struct.unpack_from("<I", directory, pos + 42)[0]
+        name = directory[pos + 46:pos + 46 + name_len].decode("utf-8", "replace")
+        pos += 46 + name_len + extra_len + comment_len
+        if not name.endswith(".dpkg.status"):
+            continue
+        header = byte_range(url, prefix + local, prefix + local + 29)
+        local_name_len, local_extra_len = struct.unpack_from("<HH", header, 26)
+        data_start = prefix + local + 30 + local_name_len + local_extra_len
+        data = byte_range(url, data_start, data_start + compressed - 1)
+        if method == 8:
+            data = zlib.decompress(data, -15)
+        elif method != 0:
+            raise ValueError(f"{url}: {name} uses ZIP method {method}")
+        for block in data.decode("utf-8", "replace").split("\n\n"):
+            if re.search(r"^Package: unifi$", block, re.M):
+                version = re.search(r"^Version: (\S+)$", block, re.M)
+                if version:
+                    return version.group(1)
+        raise ValueError(f"{url}: {name} lists no unifi package")
+    return None
+
+
 def builds(api):
     posts, offset = [], 0
     while True:
@@ -129,15 +183,20 @@ def builds(api):
             if len(installers) != 1:
                 raise ValueError(f"UniFi OS Server {post['version']} names {len(installers)} {platform} installers")
             url = installers[0]
-            out.append({
+            size = size_of(url)
+            build = {
                 "version": post["version"],
                 "channel": STAGES[stage],
                 "platform": platform,
                 "url": url,
-                "size": size_of(url),
+                "size": size,
                 "sha256": published_sha256(url),
-            })
-            print(f"{post['version']} {STAGES[stage]} {platform}: {url}", flush=True)
+            }
+            network = bundled_network(url, size)
+            if network:
+                build["network"] = network
+            out.append(build)
+            print(f"{post['version']} {STAGES[stage]} {platform} network {network or '-'}: {url}", flush=True)
     return out
 
 
@@ -148,7 +207,7 @@ def main(argv):
     except Unreachable as error:
         print(f"could not reach Ubiquiti: {error}", file=sys.stderr, flush=True)
         return 2
-    except (ValueError, KeyError, TypeError) as error:
+    except (ValueError, KeyError, TypeError, struct.error, zlib.error) as error:
         print(f"could not read the release posts: {error}", file=sys.stderr, flush=True)
         return 1
     if not found:
