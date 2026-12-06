@@ -14,6 +14,7 @@ use std::os::unix::fs::{PermissionsExt, chown, symlink};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -22,7 +23,7 @@ use crate::catalog::{self, Build};
 use crate::error::{Context, Error, Result};
 use crate::system::{self, Mounts};
 use crate::unpack::{self, Rules};
-use crate::{fetch, firewall, layout, log, oci, zipread};
+use crate::{fetch, firewall, layout, log, manager, oci, zipread};
 
 const OWN_DIR: &str = "/.unifios";
 const OVERLAY_DIR: &str = "/.unifios/overlay";
@@ -549,6 +550,129 @@ fn guard_network() -> Result<()> {
     Ok(())
 }
 
+/// `seconds` after the Unix epoch as YYYYMMDD-HHMMSS in UTC, by Howard
+/// Hinnant's days-to-civil algorithm.
+fn utc_stamp(seconds: u64) -> Result<String> {
+    let days = i64::try_from(seconds / 86_400).context(|| "the date".to_string())?;
+    let rest = seconds % 86_400;
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = yoe + era * 400 + i64::from(month <= 2);
+    Ok(format!(
+        "{year:04}{month:02}{day:02}-{:02}{:02}{:02}",
+        rest / 3_600,
+        rest % 3_600 / 60,
+        rest % 60
+    ))
+}
+
+/// Moves UniFi OS's data aside when a reset from its UI asked for it: every
+/// folder and file in appdata except the installer cache, the import folder
+/// and earlier resets goes into appdata/reset-<UTC date and time>/, and the
+/// root is unpacked afresh. Nothing is deleted.
+fn apply_reset(appdata: &Path, mounts: &Mounts) -> Result<()> {
+    let marker = appdata.join(manager::RESET_REQUESTED);
+    match fs::symlink_metadata(&marker) {
+        Ok(_) => {}
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(Error::new(format!("{}: {error}", marker.display()))),
+    }
+    if !mounts.is_mount_point(appdata) {
+        remove_any(&marker)?;
+        log(
+            "warning: UniFi OS asked for a reset, but it keeps its data in volumes of their own; empty them by hand to reset",
+        );
+        return Ok(());
+    }
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .context(|| "read the clock".to_string())?
+        .as_secs();
+    let folder = appdata.join(format!("reset-{}", utc_stamp(now)?));
+    fs::create_dir(&folder).context(|| format!("create {}", folder.display()))?;
+    let mut moved = 0;
+    for entry in fs::read_dir(appdata).context(|| format!("list {}", appdata.display()))? {
+        let entry = entry.context(|| format!("list {}", appdata.display()))?;
+        let name = entry.file_name();
+        let text = name.to_string_lossy();
+        if text == "cache" || text == "import" || text.starts_with("reset-") {
+            continue;
+        }
+        fs::rename(entry.path(), folder.join(&name))
+            .context(|| format!("move {} aside", entry.path().display()))?;
+        moved += 1;
+    }
+    remove_any(&marker)?;
+    remove_any(&Path::new(STATE_DIR).join("installed.json"))?;
+    log(&format!(
+        "reset as UniFi OS asked: moved {moved} folders and files to {}; UniFi OS starts fresh",
+        folder.display()
+    ));
+    Ok(())
+}
+
+/// The build an update from UniFi OS's UI asked for, as the manager keeps it.
+#[derive(Debug, Deserialize)]
+struct Requested {
+    version: String,
+    url: String,
+    sha256: String,
+    size: u64,
+}
+
+/// Takes the build an update from UniFi OS's UI asked for when it is newer
+/// than the channel's choice and neither UOS_VERSION nor UOS_INSTALLER_URL
+/// names the build; drops the request once the channel has caught up.
+fn use_requested_build(appdata: &Path, build: &mut Build) -> Result<()> {
+    let path = appdata.join(manager::REQUESTED_BUILD);
+    let requested: Requested = match fs::read(&path) {
+        Ok(bytes) => {
+            serde_json::from_slice(&bytes).context(|| format!("parse {}", path.display()))?
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(Error::new(format!("{}: {error}", path.display()))),
+    };
+    let pinned = setting("UOS_INSTALLER_URL")?.is_some()
+        || !matches!(
+            setting("UOS_VERSION")?.as_deref(),
+            None | Some("latest") | Some("stable")
+        );
+    if pinned {
+        remove_any(&path)?;
+        log(
+            "UniFi OS's update request is dropped: UOS_VERSION or UOS_INSTALLER_URL names the build",
+        );
+        return Ok(());
+    }
+    if catalog::version_key(&requested.version)? <= catalog::version_key(&build.version)? {
+        remove_any(&path)?;
+        log(&format!(
+            "UniFi OS asked for {}, and {} is as new; the request is done",
+            requested.version, build.version
+        ));
+        return Ok(());
+    }
+    let mut wanted = catalog::choose(
+        None,
+        Some(&requested.url),
+        Some(&requested.sha256),
+        Some(&requested.size.to_string()),
+    )?;
+    wanted.version = requested.version;
+    log(&format!(
+        "installing UniFi OS Server {} because UniFi OS's update asked for it",
+        wanted.version
+    ));
+    *build = wanted;
+    Ok(())
+}
+
 /// The appdata folder: UNIFIOS_APPDATA, or /unifios.
 pub fn appdata() -> Result<PathBuf> {
     Ok(PathBuf::from(
@@ -568,15 +692,26 @@ fn install_manager(appdata: &Path) -> Result<()> {
         log("UNIFIOS_MANAGER is false, so the UOS Server Manager does not run");
         return Ok(());
     }
-    let folder = appdata.display().to_string();
-    if folder.contains(['"', '\\', '\n', '%', '$']) {
-        return Err(Error::new(format!(
-            "the appdata folder {folder:?} holds a character a systemd unit cannot carry as written"
-        )));
+    let mut environment = String::new();
+    let settings = [
+        ("UNIFIOS_APPDATA", Some(appdata.display().to_string())),
+        ("UOS_VERSION", setting("UOS_VERSION")?),
+        ("UOS_INSTALLER_URL", setting("UOS_INSTALLER_URL")?),
+    ];
+    for (name, value) in settings {
+        let Some(value) = value else {
+            continue;
+        };
+        if value.contains(['"', '\\', '\n', '%', '$']) {
+            return Err(Error::new(format!(
+                "{name} {value:?} holds a character a systemd unit cannot carry as written"
+            )));
+        }
+        environment.push_str(&format!("Environment=\"{name}={value}\"\n"));
     }
     let unit = format!(
         "[Unit]\nDescription=UOS Server Manager for docker-unifios\nAfter=unifi-core.service nginx.service\n\n\
-         [Service]\nEnvironment=\"UNIFIOS_APPDATA={folder}\"\nExecStart={OWN_DIR}/unifios manager\n\
+         [Service]\n{environment}ExecStart={OWN_DIR}/unifios manager\n\
          Restart=always\nRestartSec=5\n\n[Install]\nWantedBy=multi-user.target\n"
     );
     fs::write(MANAGER_UNIT, unit).context(|| format!("write {MANAGER_UNIT}"))?;
@@ -606,6 +741,7 @@ pub fn run() -> Result<Infallible> {
     ));
 
     let appdata = appdata()?;
+    apply_reset(&appdata, &mounts)?;
     let mut build = catalog::choose(
         setting("UOS_VERSION")?.as_deref(),
         setting("UOS_INSTALLER_URL")?.as_deref(),
@@ -624,6 +760,7 @@ pub fn run() -> Result<Infallible> {
             "warning: {reason}; installing it because UOS_INSTALLER_URL names it"
         ));
     }
+    use_requested_build(&appdata, &mut build)?;
 
     let last_run = last_run_path(&appdata, &mounts);
     check_downgrade(
@@ -740,6 +877,13 @@ mod tests {
         check_downgrade(&record, "6.0.24", false).unwrap();
         check_downgrade(&record, "6.1.3", false).unwrap();
         fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn writes_utc_stamps() {
+        assert_eq!(utc_stamp(0).unwrap(), "19700101-000000");
+        assert_eq!(utc_stamp(1_733_469_600).unwrap(), "20241206-072000");
+        assert_eq!(utc_stamp(951_782_400).unwrap(), "20000229-000000");
     }
 
     #[test]

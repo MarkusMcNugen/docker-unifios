@@ -216,8 +216,84 @@ fn end_container() -> Result<()> {
     Ok(())
 }
 
-fn request(appdata: &Path, action: &str) -> std::result::Result<Value, String> {
+/// Where a UniFi OS update asked for from its UI waits for the next start.
+pub const REQUESTED_BUILD: &str = "requested-build.json";
+/// Where a reset asked for from UniFi OS's UI waits for the next start.
+pub const RESET_REQUESTED: &str = "reset-requested.json";
+
+fn write_json(path: &Path, value: &Value) -> Result<()> {
+    let bytes = serde_json::to_vec_pretty(value).context(|| format!("write {}", path.display()))?;
+    let partial = path.with_extension("json.partial");
+    fs::write(&partial, bytes).context(|| format!("write {}", partial.display()))?;
+    fs::rename(&partial, path).context(|| format!("write {}", path.display()))
+}
+
+/// Records the build an update from UniFi OS's UI asks for, from the
+/// firmware entry Ubiquiti's firmware API gave UniFi Core, unless
+/// UOS_VERSION names an exact version.
+fn request_update(appdata: &Path, body: &Body) -> Result<()> {
+    match std::env::var("UOS_VERSION") {
+        Ok(pinned) if !matches!(pinned.trim(), "" | "latest" | "stable") => {
+            return Err(Error::new(format!(
+                "UOS_VERSION is {pinned}; set it to latest or stable to update from UniFi OS"
+            )));
+        }
+        Ok(_) | Err(std::env::VarError::NotPresent) => {}
+        Err(error) => return Err(Error::new(format!("UOS_VERSION: {error}"))),
+    }
+    match std::env::var("UOS_INSTALLER_URL") {
+        Ok(url) if !url.trim().is_empty() => {
+            return Err(Error::new(
+                "UOS_INSTALLER_URL names the installer; clear it to update from UniFi OS",
+            ));
+        }
+        Ok(_) | Err(std::env::VarError::NotPresent) => {}
+        Err(error) => return Err(Error::new(format!("UOS_INSTALLER_URL: {error}"))),
+    }
+    let Body::Json(entry) = body else {
+        return Err(Error::new("the update request carries no firmware entry"));
+    };
+    let number = |name: &str| {
+        entry
+            .get(name)
+            .and_then(Value::as_u64)
+            .ok_or_else(|| Error::new(format!("the firmware entry has no {name}")))
+    };
+    let version = format!(
+        "{}.{}.{}",
+        number("version_major")?,
+        number("version_minor")?,
+        number("version_patch")?
+    );
+    let text = |pointer: &str| {
+        entry
+            .pointer(pointer)
+            .and_then(Value::as_str)
+            .ok_or_else(|| Error::new(format!("the firmware entry has no {pointer}")))
+    };
+    let request = json!({
+        "version": version,
+        "url": text("/_links/data/href")?,
+        "sha256": text("/sha256_checksum")?,
+        "size": number("file_size")?,
+    });
+    write_json(&appdata.join(REQUESTED_BUILD), &request)?;
+    log(&format!(
+        "manager: UniFi OS asked for UniFi OS Server {version}; it is installed at the next start"
+    ));
+    Ok(())
+}
+
+fn request(appdata: &Path, action: &str, body: &Body) -> std::result::Result<Value, String> {
     match action {
+        "firmwareUpdate" => request_update(appdata, body)
+            .and_then(|()| end_container())
+            .map(|()| json!({}))
+            .map_err(|error| error.to_string()),
+        "resetToDefaults" => write_json(&appdata.join(RESET_REQUESTED), &json!({"requested": true}))
+            .and_then(|()| end_container())
+            .map(|()| json!({}))
+            .map_err(|error| error.to_string()),
         "firmwareUpdateToken" | "firmwareReleaseChannel" | "exportSupportData" => Ok(json!({})),
         "getResources" => resources(appdata).map_err(|error| error.to_string()),
         "getPorts" => Ok(json!({"webPort": WEB_PORT})),
@@ -231,9 +307,6 @@ fn request(appdata: &Path, action: &str) -> std::result::Result<Value, String> {
         "hasLegacyNet" => Ok(json!({"hasLegacyNet": false})),
         "legacyNetBackup" => Ok(json!({"backupCreated": false,
             "error": "importing a classic controller's backup is not available in this image yet; restore it in UniFi Network"})),
-        "firmwareUpdate" | "resetToDefaults" => Err(format!(
-            "{action} is not available in this image yet; change UOS_VERSION or the container instead"
-        )),
         other => Err(format!("{other} has no handler in this manager")),
     }
 }
@@ -246,12 +319,10 @@ fn record_event(appdata: &Path, name: &str, body: &Body) -> Result<()> {
     let Body::Json(value) = body else {
         return Err(Error::new(format!("{name} came without a JSON body")));
     };
-    let path = appdata.join(format!("uos-{name}.json"));
-    let bytes = serde_json::to_vec_pretty(&json!({"at": now_ms()?, "body": value}))
-        .context(|| format!("write {}", path.display()))?;
-    let partial = path.with_extension("json.partial");
-    fs::write(&partial, bytes).context(|| format!("write {}", partial.display()))?;
-    fs::rename(&partial, &path).context(|| format!("write {}", path.display()))
+    write_json(
+        &appdata.join(format!("uos-{name}.json")),
+        &json!({"at": now_ms()?, "body": value}),
+    )
 }
 
 fn respond(appdata: &Path, message: &Message) -> Result<Option<Message>> {
@@ -263,7 +334,7 @@ fn respond(appdata: &Path, message: &Message) -> Result<Option<Message>> {
     match field("type") {
         Some("request") => {
             let action = field("action").ok_or_else(|| Error::new("a request names no action"))?;
-            let result = request(appdata, action);
+            let result = request(appdata, action, &message.body);
             if let Err(text) = &result {
                 log(&format!("manager: {action}: {text}"));
             }
