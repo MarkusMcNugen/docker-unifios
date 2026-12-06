@@ -403,3 +403,36 @@ pub fn run(appdata: PathBuf) -> Result<Infallible> {
         sleep(Duration::from_secs(5));
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn answers_get_ports_with_the_request_id() {
+        let request = Message {
+            header: json!({"id": "a1", "type": "request", "action": "getPorts", "timestamp": 1}),
+            body: Body::Json(json!({})),
+        };
+        let answer = respond(Path::new("/nonexistent"), &request)
+            .unwrap()
+            .unwrap();
+        assert_eq!(answer.header["id"], "a1");
+        assert_eq!(answer.header["type"], "response");
+        assert_eq!(answer.header["errorCode"], 0);
+        assert_eq!(answer.body, Body::Json(json!({"webPort": 443})));
+    }
+
+    #[test]
+    fn refuses_message_types_it_does_not_handle() {
+        let message = Message {
+            header: json!({"id": "b2", "type": "cmd", "timestamp": 1}),
+            body: Body::Text(String::new()),
+        };
+        let answer = respond(Path::new("/nonexistent"), &message)
+            .unwrap()
+            .unwrap();
+        assert_eq!(answer.header["type"], "error");
+        assert_eq!(answer.header["errorCode"], UNSUPPORTED);
+    }
+}
