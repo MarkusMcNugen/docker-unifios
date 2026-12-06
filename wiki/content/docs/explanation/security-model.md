@@ -15,14 +15,15 @@ The image is `FROM scratch` with two empty folders and the bootstrapper in it, a
 - The installer's size and SHA-256 must match the catalog's. The catalog's hashes are fixed in the image, so a file changed on Ubiquiti's server after the catalog was made is refused. An address the catalog does not list is checked against the hash Ubiquiti serves beside it, which proves the download is the file the server holds.
 - A download that does not match is discarded, and so is a cached installer that no longer matches.
 - Every ZIP entry's CRC and every image layer's SHA-256 digest are checked before the layers are written to the root.
+- The tested Debian security updates come over HTTPS only, from `deb.debian.org` or `snapshot.debian.org`, and each must match the size and SHA-256 fixed in the image; a cached package that no longer matches is fetched again. They are installed all or none: when one cannot be had, none is installed and UniFi OS starts on Ubiquiti's packages.
 - No build below 5.0.8 is offered. 5.0.8 is the first fixed against CVE-2026-34908, CVE-2026-34909 and CVE-2026-34910, the login bypass to remote command execution in Ubiquiti's Security Advisory Bulletin 064. An installer address naming an older build installs it with a warning.
 
 ## Privileges
 
 - SYS_ADMIN is used once, to make the cgroup tree writable for systemd, then leaves every capability set, the bounding set included. UniFi OS's processes cannot regain it.
 - The other capabilities the quick start adds, NET_ADMIN and NET_RAW, stay with UniFi OS. NET_ADMIN is also what lets the bootstrapper write the firewall.
-- Setuid and setgid bits stay on two programs: sudo, which UniFi OS's services run their helpers through, and D-Bus's activation helper. Every other program in Ubiquiti's image is unpacked without them, and the log names each one.
-- Debian's daily apt timers are masked, so the packages in the container stay the installer's.
+- Setuid and setgid bits stay on two programs: sudo, which UniFi OS's services run their helpers through, and D-Bus's activation helper. Every other program in Ubiquiti's image is unpacked without them, and the log names each one. When a Debian update gives a program its bits back, they are cleared again.
+- Debian's daily apt timers are masked, so the packages in the container change only at an unpack: Ubiquiti's, with the build's tested Debian security updates.
 
 ## The firewall
 

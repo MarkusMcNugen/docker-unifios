@@ -12,11 +12,13 @@ The image holds one program, the bootstrapper: a static Rust binary in an otherw
 3. **The downgrade check.** A build older than the one `last-run.json` records stops the container, unless `UNIFIOS_ALLOW_DOWNGRADE=true`.
 4. **The installer.** Skipped when the container's root already holds this build. The installer is downloaded over HTTPS from Ubiquiti's servers into `cache/installers` in the appdata volume, resuming where an interrupted download stopped, in up to four attempts. It is moved into place only once its size and SHA-256 match the catalog's, or, for an address the catalog does not list, the hash Ubiquiti serves beside it. An installer cached by an earlier start is checked the same way, and downloaded again when it no longer matches.
 5. **The unpack.** Skipped as well when the root already holds this build. Whatever an earlier unpack left in the root is removed first, and the volumes are kept. The image inside the installer is read with every ZIP entry's CRC and every layer's SHA-256 digest checked, then its layers are written into the root in order. Each path where UniFi OS keeps data becomes a link into a folder of its own in the appdata volume, filled with the image's files only while it is empty ([The Appdata Volume](../../reference/appdata-volume/)). Setuid and setgid bits stay only on sudo and D-Bus's activation helper, and Debian's daily apt timers are masked.
-6. **The address devices inform at.** With `UOS_SYSTEM_IP` set, UniFi Network's `system.properties` gets it as `system_ip`.
-7. **The identity.** The install's UUID is the one UniFi OS saved in `/data/uos_uuid`, or else `UOS_UUID`, or else a new version 5 UUID. The machine ID is made from it. Ubiquiti's image gives every install of a build the same machine ID; this one is the install's own, and stays the same through restarts, recreates and changes of build.
-8. **The firewall.** An nftables table in the container's network namespace lets in the ports the installer publishes, the web interface and device discovery, and drops every other inbound connection ([Ports](../../reference/ports/)). A namespace shared with the host gets no rules.
-9. **The record.** The build is written to `last-run.json` for the downgrade check of later starts.
-10. **systemd.** The bootstrapper replaces itself with the image's own start command, systemd, in the environment Ubiquiti's launcher gives it: `container=podman`, the product's name and model, the platform, the build's version and the install's UUID.
+6. **Debian's fixes.** Part of the unpack. The image lists, for each build, the Debian security updates tested on it. They are downloaded into `cache/debian` in the appdata volume, from Debian's archive or, once Debian has replaced them there, from snapshot.debian.org, and each must match the size and SHA-256 the image fixes. When every one has been had, dpkg installs them before systemd starts, and the setuid and setgid bits dpkg gives back are cleared again. When any cannot be had, none is installed, the log says which and why, and UniFi OS starts on Ubiquiti's packages.
+7. **The address devices inform at.** With `UOS_SYSTEM_IP` set, UniFi Network's `system.properties` gets it as `system_ip`.
+8. **The identity.** The install's UUID is the one UniFi OS saved in `/data/uos_uuid`, or else `UOS_UUID`, or else a new version 5 UUID. The machine ID is made from it. Ubiquiti's image gives every install of a build the same machine ID; this one is the install's own, and stays the same through restarts, recreates and changes of build.
+9. **The firewall.** An nftables table in the container's network namespace lets in the ports the installer publishes, the web interface and device discovery, and drops every other inbound connection ([Ports](../../reference/ports/)). A namespace shared with the host gets no rules.
+10. **The image's services.** Two systemd services of the image's own join UniFi OS's: the UOS Server Manager and the discovery relay, both described below.
+11. **The record.** The build is written to `last-run.json` for the downgrade check of later starts.
+12. **systemd.** The bootstrapper replaces itself with the image's own start command, systemd, in the environment Ubiquiti's launcher gives it: `container=podman`, the product's name and model, the platform, the build's version and the install's UUID.
 
 The start's own lines in `docker logs` begin with `unifios:`.
 
@@ -24,6 +26,10 @@ The start's own lines in `docker logs` begin with `unifios:`.
 
 systemd is process 1 and runs UniFi OS's services: UniFi Core, UniFi Network, their databases and the web server in front of them. `docker stop` sends SIGRTMIN+3, systemd's signal to shut down, and systemd stops the services in order. `--stop-timeout 120` gives the databases two minutes to close.
 
+UniFi Core expects a peer on its supervisor socket, a part Ubiquiti's launcher plays from the host. The UOS Server Manager plays it from inside the container. It connects to the socket through UniFi OS's web server, answers UniFi Core's requests, and keeps the latest system state UniFi OS reports in `uos-systemState.json` in the appdata volume. A restart asked for in UniFi OS ends the container, and the container's restart policy decides whether it starts again.
+
+The discovery relay listens on udp 10002 and sends each datagram on to udp 10001 inside the container, where UniFi OS listens for device discovery ([Ports](../../reference/ports/)).
+
 ## Restarts and recreates
 
-A restart keeps the container's root: the start finds the build there, skips the download and the unpack, and starts UniFi OS. A recreated container starts from the image's empty root and unpacks again, from the cached installer, then finds UniFi OS's data where it was in the appdata volume.
+A restart keeps the container's root: the start finds the build there, skips the download, the unpack and Debian's fixes, and starts UniFi OS. A recreated container starts from the image's empty root and unpacks again, from the cached installer, installs Debian's fixes again from `cache/debian`, then finds UniFi OS's data where it was in the appdata volume.

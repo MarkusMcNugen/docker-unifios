@@ -66,6 +66,11 @@ Every setting is checked before anything changes, so these come first.
 | `unpacked <n> programs without their setuid and setgid bits: <paths>` | |
 | `warning: <path> has neither a setuid nor a setgid bit`, `warning: this build has no <path>` | sudo or D-Bus's helper is not as the image expects |
 | `masked apt-daily.timer, apt-daily-upgrade.timer` | |
+| `dpkg: <line>` | dpkg's own lines while it installs the build's tested Debian updates |
+| `installed <n> tested Debian updates: <package> <version>, ...` | [How The Container Works](../../explanation/how-the-container-works/) |
+| `cleared the setuid and setgid bits dpkg gave back to <n>: <paths>` | |
+| `warning: none of the <n> tested Debian updates is installed, because <n> could not be had: <package> <version>: <reason>; ...` | UniFi OS starts on Ubiquiti's packages |
+| `error: dpkg could not install the tested Debian updates (<status>), as its lines above say; ...` | dpkg refused them; its `dpkg:` lines come just before |
 | `UniFi OS Server <version> is unpacked: <n> entries written, <n> whiteouts applied, <n> left alone` | |
 | `error: neither <path> nor /unifios is a volume; map a host folder to /unifios so UniFi OS keeps its data` | |
 | `error: <path> already holds files and is neither a volume nor linked to <folder>` | |
@@ -93,3 +98,14 @@ Every setting is checked before anything changes, so these come first.
 | Message | Meaning |
 |---|---|
 | `starting UniFi OS Server <version> with <command>` | the last line; the bootstrapper becomes systemd |
+
+## The image's services
+
+The UOS Server Manager and the discovery relay write to the journal inside the container, not to `docker logs`. Read them with `docker exec <container> journalctl -u unifios-manager` and `docker exec <container> journalctl -u unifios-discovery-relay`. Their lines begin with `unifios:` too.
+
+| Message | Meaning |
+|---|---|
+| `manager: connected to UniFi Core's supervisor socket` | |
+| `manager: UniFi Core closed the supervisor socket` | |
+| `manager: <reason>` | the manager could not reach UniFi Core, or the connection broke |
+| `relay: device discovery arriving on udp 10002 goes on to 127.255.255.255:10001` | the relay is listening |

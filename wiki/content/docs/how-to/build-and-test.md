@@ -38,20 +38,26 @@ The test builds the image and starts it against Ubiquiti's real installer, on a 
 - systemd's bounding set;
 - that Debian's daily apt timers are masked;
 - that only sudo and D-Bus's helper keep setuid or setgid bits, while UniFi Network's account can still use sudo;
+- that each of the build's tested Debian updates is installed at its version;
 - the install's machine ID and UniFi OS's health;
+- that the UOS Server Manager connects to UniFi Core and keeps UniFi OS's state in the appdata volume, and that the discovery relay runs;
 - from a second container, that every listening tcp port the firewall allows answers and every other one is dropped;
-- a restart, which must not unpack again;
+- that UniFi OS sets up a local owner through its own setup request, and that the owner signs in;
+- a restart asked for in UniFi OS, which must end the container through the manager, and the start after it, which must not unpack again;
 - a recreate, which must reuse the cached installer and keep the machine ID;
 - a record naming another build, which must clean the container's root;
-- a tampered cached installer, which must be refused and downloaded again;
-- a recreate asking for the older 6.0.21, which must be refused before anything changes, and another with `UNIFIOS_ALLOW_DOWNGRADE=true`, which must install it and keep the machine ID.
+- a tampered cached installer and a tampered cached Debian package, each of which must be refused and fetched again;
+- a recreate asking for the older 6.0.21, which must be refused before anything changes, and another with `UNIFIOS_ALLOW_DOWNGRADE=true` while Debian's servers cannot be reached, which must install it on Ubiquiti's packages and keep the machine ID.
 
-Each check prints a `PASS`, `FAIL` or `INFO` line.
+Each check prints a `PASS`, `FAIL` or `INFO` line, and the closing `RESULT 0 failed` means every check passed.
+
+With `SECURITY_REPORTS` set to a folder, the test also scans the running system once systemd is up and writes the reports there: trivy's of the image and of the assembled UniFi OS system, testssl.sh's of tcp 443 and 8444, and ZAP's baseline scan of the web interface. BishopFox's check for the login bypass fixed in 5.0.8 must find the web interface patched. `tools/security/judge.py` then holds every finding against `tools/security/accepted.tsv`, which names each kind of finding the image accepts and why, and any other finding fails the test.
 
 | Setting | Default | Does |
 |---|---|---|
 | second argument | `latest` | the `UOS_VERSION` the test installs |
 | `ENGINE` | `podman` | `podman` or `docker` |
+| `SECURITY_REPORTS` | | a folder for the scanners' reports; unset, the scans are skipped |
 | `CGROUP_MODE` | `podman` | `podman` lets Podman give systemd a writable cgroup tree, as Ubiquiti's own launcher does, and maps a folder to `/var/log/journal`; `docker` starts the container in Docker's private cgroup namespace with SYS_ADMIN for the bootstrapper and tmpfs mounts for `/run` and `/tmp` |
 | `WORK_BASE` | `/data` | the folder the work folder is made in |
 
