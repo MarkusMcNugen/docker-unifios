@@ -206,14 +206,27 @@ fn resources(appdata: &Path) -> Result<Value> {
     Ok(json!({"cpus": fixed(cpus), "ramMb": fixed(ram_mb), "storageGb": fixed(storage_gb)}))
 }
 
-/// Ends the container through systemd once the answer has gone out; the
-/// container's restart policy decides whether it starts again.
+/// Asks systemd to power the container off; the container's restart policy
+/// decides whether it starts again. systemctl returns once the job is queued.
 fn end_container() -> Result<()> {
-    Command::new("systemctl")
+    let status = Command::new("systemctl")
         .arg("poweroff")
-        .spawn()
+        .status()
         .context(|| "run systemctl poweroff".to_string())?;
-    Ok(())
+    if status.success() {
+        Ok(())
+    } else {
+        Err(Error::new(format!(
+            "systemctl poweroff ended with {status}"
+        )))
+    }
+}
+
+/// What a request leaves to do once its answer has gone out.
+#[derive(Debug, PartialEq)]
+enum Then {
+    Continue,
+    EndContainer,
 }
 
 /// Where a UniFi OS update asked for from its UI waits for the next start.
@@ -284,29 +297,37 @@ fn request_update(appdata: &Path, body: &Body) -> Result<()> {
     Ok(())
 }
 
-fn request(appdata: &Path, action: &str, body: &Body) -> std::result::Result<Value, String> {
+/// The answer to `action`, and what is left to do once it has gone out.
+fn request(
+    appdata: &Path,
+    action: &str,
+    body: &Body,
+) -> std::result::Result<(Value, Then), String> {
     match action {
         "firmwareUpdate" => request_update(appdata, body)
-            .and_then(|()| end_container())
-            .map(|()| json!({}))
+            .map(|()| (json!({}), Then::EndContainer))
             .map_err(|error| error.to_string()),
         "resetToDefaults" => write_json(&appdata.join(RESET_REQUESTED), &json!({"requested": true}))
-            .and_then(|()| end_container())
-            .map(|()| json!({}))
+            .map(|()| (json!({}), Then::EndContainer))
             .map_err(|error| error.to_string()),
-        "firmwareUpdateToken" | "firmwareReleaseChannel" | "exportSupportData" => Ok(json!({})),
-        "getResources" => resources(appdata).map_err(|error| error.to_string()),
-        "getPorts" => Ok(json!({"webPort": WEB_PORT})),
+        "firmwareUpdateToken" | "firmwareReleaseChannel" | "exportSupportData" => {
+            Ok((json!({}), Then::Continue))
+        }
+        "getResources" => resources(appdata)
+            .map(|value| (value, Then::Continue))
+            .map_err(|error| error.to_string()),
+        "getPorts" => Ok((json!({"webPort": WEB_PORT}), Then::Continue)),
         "setResources" | "setPorts" => Err(
             "the container's CPU, memory and ports are set in its Docker settings, not from UniFi OS"
                 .to_string(),
         ),
-        "restart" | "poweroff" => end_container()
-            .map(|()| json!({}))
-            .map_err(|error| error.to_string()),
-        "hasLegacyNet" => Ok(json!({"hasLegacyNet": false})),
-        "legacyNetBackup" => Ok(json!({"backupCreated": false,
-            "error": "importing a classic controller's backup is not available in this image yet; restore it in UniFi Network"})),
+        "restart" | "poweroff" => Ok((json!({}), Then::EndContainer)),
+        "hasLegacyNet" => Ok((json!({"hasLegacyNet": false}), Then::Continue)),
+        "legacyNetBackup" => Ok((
+            json!({"backupCreated": false,
+                "error": "importing a classic controller's backup is not available in this image yet; restore it in UniFi Network"}),
+            Then::Continue,
+        )),
         other => Err(format!("{other} has no handler in this manager")),
     }
 }
@@ -325,7 +346,9 @@ fn record_event(appdata: &Path, name: &str, body: &Body) -> Result<()> {
     )
 }
 
-fn respond(appdata: &Path, message: &Message) -> Result<Option<Message>> {
+/// The reply to `message`, if it takes one, and what is left to do once the
+/// reply has gone out.
+fn respond(appdata: &Path, message: &Message) -> Result<Option<(Message, Then)>> {
     let field = |name: &str| message.header.get(name).and_then(Value::as_str);
     let id = message
         .header
@@ -334,11 +357,14 @@ fn respond(appdata: &Path, message: &Message) -> Result<Option<Message>> {
     match field("type") {
         Some("request") => {
             let action = field("action").ok_or_else(|| Error::new("a request names no action"))?;
-            let result = request(appdata, action, &message.body);
-            if let Err(text) = &result {
-                log(&format!("manager: {action}: {text}"));
-            }
-            Ok(Some(answer(id, result)?))
+            let (result, then) = match request(appdata, action, &message.body) {
+                Ok((body, then)) => (Ok(body), then),
+                Err(text) => {
+                    log(&format!("manager: {action}: {text}"));
+                    (Err(text), Then::Continue)
+                }
+            };
+            Ok(Some((answer(id, result)?, then)))
         }
         Some("event") => {
             let name = field("name").ok_or_else(|| Error::new("an event names no name"))?;
@@ -349,11 +375,14 @@ fn respond(appdata: &Path, message: &Message) -> Result<Option<Message>> {
             log(&format!("manager: UniFi Core reported {}", message.header));
             Ok(None)
         }
-        Some(other) => Ok(Some(Message {
-            header: json!({"id": id, "type": "error", "timestamp": now_ms()?, "errorCode": UNSUPPORTED,
-                "error": format!("{other} is not handled by this manager")}),
-            body: Body::Text(String::new()),
-        })),
+        Some(other) => Ok(Some((
+            Message {
+                header: json!({"id": id, "type": "error", "timestamp": now_ms()?, "errorCode": UNSUPPORTED,
+                    "error": format!("{other} is not handled by this manager")}),
+                body: Body::Text(String::new()),
+            },
+            Then::Continue,
+        ))),
         None => Err(Error::new("a message names no type")),
     }
 }
@@ -373,7 +402,7 @@ fn serve(appdata: &Path, socket: &mut Socket) -> Result<()> {
             | tungstenite::Message::Frame(_) => continue,
         };
         for message in decoder.feed(&bytes)? {
-            if let Some(reply) = respond(appdata, &message)? {
+            if let Some((reply, then)) = respond(appdata, &message)? {
                 socket
                     .send(tungstenite::Message::Binary(
                         ucp4::encode(&reply, false)?.into(),
@@ -381,6 +410,9 @@ fn serve(appdata: &Path, socket: &mut Socket) -> Result<()> {
                     .map_err(|error| {
                         Error::new(format!("answer on the supervisor socket: {error}"))
                     })?;
+                if then == Then::EndContainer {
+                    end_container()?;
+                }
             }
         }
     }
@@ -414,13 +446,14 @@ mod tests {
             header: json!({"id": "a1", "type": "request", "action": "getPorts", "timestamp": 1}),
             body: Body::Json(json!({})),
         };
-        let answer = respond(Path::new("/nonexistent"), &request)
+        let (answer, then) = respond(Path::new("/nonexistent"), &request)
             .unwrap()
             .unwrap();
         assert_eq!(answer.header["id"], "a1");
         assert_eq!(answer.header["type"], "response");
         assert_eq!(answer.header["errorCode"], 0);
         assert_eq!(answer.body, Body::Json(json!({"webPort": 443})));
+        assert_eq!(then, Then::Continue);
     }
 
     #[test]
@@ -429,10 +462,25 @@ mod tests {
             header: json!({"id": "b2", "type": "cmd", "timestamp": 1}),
             body: Body::Text(String::new()),
         };
-        let answer = respond(Path::new("/nonexistent"), &message)
+        let (answer, then) = respond(Path::new("/nonexistent"), &message)
             .unwrap()
             .unwrap();
         assert_eq!(answer.header["type"], "error");
         assert_eq!(answer.header["errorCode"], UNSUPPORTED);
+        assert_eq!(then, Then::Continue);
+    }
+
+    #[test]
+    fn ends_the_container_only_after_answering_a_restart() {
+        let request = Message {
+            header: json!({"id": "c3", "type": "request", "action": "restart", "timestamp": 1}),
+            body: Body::Json(json!({})),
+        };
+        let (answer, then) = respond(Path::new("/nonexistent"), &request)
+            .unwrap()
+            .unwrap();
+        assert_eq!(answer.header["id"], "c3");
+        assert_eq!(answer.header["errorCode"], 0);
+        assert_eq!(then, Then::EndContainer);
     }
 }
