@@ -6,6 +6,7 @@ FROM docker.io/library/rust:1.100.0-alpine3.24@sha256:8d0e82abfdf9a38071e07cabc5
 ARG TARGETARCH
 WORKDIR /src
 COPY Cargo.toml Cargo.lock rust-toolchain.toml ./
+COPY --chmod=0755 tools/build/rustc-host-dynamic.sh /usr/local/bin/rustc-host-dynamic
 COPY catalog catalog
 COPY src src
 RUN case "$TARGETARCH" in \
@@ -15,7 +16,7 @@ RUN case "$TARGETARCH" in \
     esac \
     && apk add --no-cache musl-dev cmake make perl clang clang-dev linux-headers \
     && rustup target add "$target" \
-    && cargo build --locked --release --target "$target" \
+    && RUSTC_WRAPPER=/usr/local/bin/rustc-host-dynamic cargo build --locked --release --target "$target" \
     && install -D -m 0755 "target/$target/release/unifios" /out/.unifios/unifios \
     && mkdir -p /out/.unifios/state /out/unifios
 

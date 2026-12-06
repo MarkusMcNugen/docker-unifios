@@ -1,8 +1,10 @@
 #!/bin/sh
 # Builds and tests docker-unifios inside the pinned Rust Alpine image on the
 # host it runs on: rustfmt's check, clippy with warnings as errors, the unit
-# tests and the release build. The source tarball given as $1 is unpacked
-# into a folder of its own under /data, removed on every exit path.
+# tests, and the release build for the musl target as the Dockerfile builds
+# it, which must come out statically linked. The source tarball given as $1
+# is unpacked into a folder of its own under /data, removed on every exit
+# path.
 #
 # usage: sh build-test.sh SOURCE.tar.gz
 set -u
@@ -21,13 +23,19 @@ trap 'exit 130' INT TERM
 mkdir -p "$WORK/src" && tar -xzf "$TARBALL" -C "$WORK/src" || exit 1
 echo "source $(sha256sum "$TARBALL")"
 podman run --rm -v "$WORK/src:/src" -w /src "$IMAGE" sh -euc '
-    apk add --no-cache musl-dev cmake make perl clang clang-dev linux-headers >/dev/null
+    apk add --no-cache musl-dev cmake make perl clang clang-dev linux-headers file >/dev/null
     rustup component add clippy rustfmt >/dev/null 2>&1
+    install -m 0755 tools/build/rustc-host-dynamic.sh /usr/local/bin/rustc-host-dynamic
+    export RUSTC_WRAPPER=/usr/local/bin/rustc-host-dynamic
+    target="$(uname -m)-unknown-linux-musl"
     cargo fmt --check && echo "STEP fmt ok"
     cargo clippy --locked --all-targets -- -D warnings && echo "STEP clippy ok"
     cargo test --locked && echo "STEP test ok"
-    cargo build --locked --release && echo "STEP build ok"
-    ls -l target/release/unifios
-    file_info=$(head -c 4 target/release/unifios | od -An -c | tr -d " ")
-    echo "STEP binary header $file_info"'
+    cargo build --locked --release --target "$target" && echo "STEP build ok"
+    ls -l "target/$target/release/unifios"
+    linking=$(file -b "target/$target/release/unifios")
+    case $linking in
+        *"static-pie linked"* | *"statically linked"*) echo "STEP static ok: $linking" ;;
+        *) echo "STEP static FAILED: $linking"; exit 1 ;;
+    esac'
 echo "RESULT rc=$?"
