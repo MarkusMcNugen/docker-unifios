@@ -22,6 +22,11 @@ const SNAPSHOT: &str = include_str!("../catalog/debian.json");
 /// The script dpkg and apt ask before starting a service; exit status 101
 /// refuses every start, since nothing may start before systemd does.
 const POLICY: &str = "/usr/sbin/policy-rc.d";
+/// Ubiquiti's dpkg hook, which runs its status script through systemd-cat
+/// and so fails until journald runs, and where it is held meanwhile, outside
+/// dpkg's configuration folder.
+const STATUS_HOOK: &str = "/etc/dpkg/dpkg.cfg.d/015-ubnt-dpkg-status";
+const STATUS_HOOK_HELD: &str = "/etc/dpkg/015-ubnt-dpkg-status.held";
 /// The PATH dpkg and apt-get run with: dpkg refuses to work unless it finds
 /// ldconfig and start-stop-daemon, which live in the sbin folders.
 const SYSTEM_PATH: &str = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
@@ -109,10 +114,10 @@ fn sources(update: &Update) -> Result<Vec<String>> {
     )))
 }
 
-/// Runs `run` with service starts refused: a policy-rc.d that refuses every
-/// start is put in place unless the root already has one, and is removed
-/// afterwards.
-fn without_service_starts<T>(run: impl FnOnce() -> T) -> Result<T> {
+/// Runs `run` as dpkg and apt need before systemd starts: a policy-rc.d that
+/// refuses every service start is put in place unless the root already has
+/// one, and Ubiquiti's status hook is held aside; both are undone afterwards.
+fn before_systemd<T>(run: impl FnOnce() -> T) -> Result<T> {
     let policy = Path::new(POLICY);
     let placed = match fs::symlink_metadata(policy) {
         Ok(_) => false,
@@ -124,7 +129,19 @@ fn without_service_starts<T>(run: impl FnOnce() -> T) -> Result<T> {
         }
         Err(error) => return Err(Error::new(format!("{POLICY}: {error}"))),
     };
+    let held = match fs::symlink_metadata(STATUS_HOOK) {
+        Ok(_) => {
+            fs::rename(STATUS_HOOK, STATUS_HOOK_HELD)
+                .context(|| format!("hold {STATUS_HOOK} aside"))?;
+            true
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => false,
+        Err(error) => return Err(Error::new(format!("{STATUS_HOOK}: {error}"))),
+    };
     let outcome = run();
+    if held {
+        fs::rename(STATUS_HOOK_HELD, STATUS_HOOK).context(|| format!("put {STATUS_HOOK} back"))?;
+    }
     if placed {
         fs::remove_file(policy).context(|| format!("remove {POLICY}"))?;
     }
@@ -165,7 +182,7 @@ pub fn install_tested(updates: &[Update], cache: &Path) -> Result<()> {
         ));
         return Ok(());
     }
-    let output = without_service_starts(|| {
+    let output = before_systemd(|| {
         Command::new("dpkg")
             .args(["--install", "--force-confold"])
             .args(&files)
@@ -200,7 +217,7 @@ pub fn install_tested(updates: &[Update], cache: &Path) -> Result<()> {
 /// Has apt install Debian's newest fixes from the root's own sources. A
 /// failure is logged and the start goes on.
 pub fn install_latest() -> Result<()> {
-    let outcome = without_service_starts(|| -> std::result::Result<(), String> {
+    let outcome = before_systemd(|| -> std::result::Result<(), String> {
         for args in [
             vec!["update"],
             vec!["--yes", "-o", "Dpkg::Options::=--force-confold", "upgrade"],
