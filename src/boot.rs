@@ -483,6 +483,60 @@ fn install(
     Ok(installed)
 }
 
+/// The UniFi OS build that last started on the persistent data.
+#[derive(Debug, Serialize, Deserialize, PartialEq)]
+struct LastRun {
+    version: String,
+}
+
+/// Where the build that last ran on the persistent data is recorded: the
+/// appdata volume, or /data when that is a volume of its own and the
+/// appdata folder is not.
+fn last_run_path(appdata: &Path, mounts: &Mounts) -> PathBuf {
+    if mounts.is_mount_point(appdata) {
+        appdata.join("last-run.json")
+    } else {
+        PathBuf::from("/data/.unifios-last-run.json")
+    }
+}
+
+/// Refuses `version` when it is older than the build that last ran on the
+/// data, unless `allowed`: an older UniFi OS may not read the databases a
+/// newer one has migrated.
+fn check_downgrade(record: &Path, version: &str, allowed: bool) -> Result<()> {
+    let last: LastRun = match fs::read(record) {
+        Ok(bytes) => {
+            serde_json::from_slice(&bytes).context(|| format!("parse {}", record.display()))?
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(Error::new(format!("{}: {error}", record.display()))),
+    };
+    if catalog::version_key(version)? >= catalog::version_key(&last.version)? {
+        return Ok(());
+    }
+    if allowed {
+        log(&format!(
+            "warning: installing UniFi OS Server {version} on data UniFi OS Server {} last ran on, because UNIFIOS_ALLOW_DOWNGRADE is true",
+            last.version
+        ));
+        return Ok(());
+    }
+    Err(Error::new(format!(
+        "UniFi OS Server {} last ran on this data and {version} is older, so its databases may not read what {} wrote; restore a backup made by {version} or earlier, or set UNIFIOS_ALLOW_DOWNGRADE=true to install it anyway",
+        last.version, last.version
+    )))
+}
+
+fn record_last_run(record: &Path, version: &str) -> Result<()> {
+    let bytes = serde_json::to_vec_pretty(&LastRun {
+        version: version.to_string(),
+    })
+    .context(|| "record the build that runs".to_string())?;
+    let partial = record.with_extension("json.partial");
+    fs::write(&partial, bytes).context(|| format!("write {}", partial.display()))?;
+    fs::rename(&partial, record).context(|| format!("write {}", record.display()))
+}
+
 /// Writes the container's inbound allow-list from the kept portmap.json,
 /// unless UNIFIOS_FIREWALL is false or the network namespace is shared.
 /// tcp 8443 opens when UNIFIOS_ALLOW_8443 is true.
@@ -558,6 +612,13 @@ pub fn run() -> Result<Infallible> {
         ));
     }
 
+    let last_run = last_run_path(&appdata, &mounts);
+    check_downgrade(
+        &last_run,
+        &build.version,
+        flag("UNIFIOS_ALLOW_DOWNGRADE", false)?,
+    )?;
+
     let marker = read_marker()?;
     let installed = match marker {
         Some(m) if is_installed(&m, &build) => {
@@ -580,6 +641,7 @@ pub fn run() -> Result<Infallible> {
     let uuid = uos_uuid()?;
     set_machine_id(&machine_id(&uuid))?;
     guard_network()?;
+    record_last_run(&last_run, &installed.version)?;
 
     let platform = catalog::platform()?;
     let mut env: BTreeMap<OsString, OsString> = std::env::vars_os().collect();
@@ -660,6 +722,20 @@ mod tests {
         assert_eq!(paths.len(), 2);
         let mut taken = vec![("var_log_journal".to_string(), PathBuf::from("/elsewhere"))];
         assert!(add_own_paths(&mut taken).is_err());
+    }
+
+    #[test]
+    fn refuses_an_older_build_on_newer_data_unless_allowed() {
+        let dir = std::env::temp_dir().join(format!("unifios-last-run-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let record = dir.join("last-run.json");
+        check_downgrade(&record, "5.1.42", false).unwrap();
+        record_last_run(&record, "6.0.24").unwrap();
+        assert!(check_downgrade(&record, "5.1.42", false).is_err());
+        check_downgrade(&record, "5.1.42", true).unwrap();
+        check_downgrade(&record, "6.0.24", false).unwrap();
+        check_downgrade(&record, "6.1.3", false).unwrap();
+        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

@@ -11,9 +11,11 @@
 # again, a recreate that must reuse the cached installer and keep the
 # machine ID and the journal's earlier boots, a marker naming another build
 # that must clean the root, a tampered cached installer that must be
-# refused and fetched again, and a recreate with UOS_VERSION 6.0.21 that
-# must keep the machine ID. Prints PASS, FAIL and INFO lines; the
-# container, the image and the work folder are removed on every exit path.
+# refused and fetched again, a recreate with the older UOS_VERSION 6.0.21
+# that must be refused before anything changes, and one with
+# UNIFIOS_ALLOW_DOWNGRADE=true that must install it and keep the machine ID.
+# Prints PASS, FAIL and INFO lines; the container, the test network, the
+# image and the work folder are removed on every exit path.
 # A wait that passes its bound is a FAIL: 1800 s for an unpack, 900 s for
 # systemd.
 #
@@ -21,9 +23,11 @@
 # ENGINE is podman (default) or docker; WORK_BASE is the folder the work
 # folder is made in (default /data). CGROUP_MODE podman (default) lets podman
 # give systemd a writable cgroup tree, as Ubiquiti's own launcher does, since
-# rootless podman cannot remount one; CGROUP_MODE docker starts the container
-# as the Unraid template does: Docker's private cgroup namespace with
-# SYS_ADMIN for the bootstrapper, and tmpfs for /run and /tmp.
+# rootless podman cannot remount one, and maps a folder to /var/log/journal,
+# where podman's systemd mode otherwise mounts a tmpfs; CGROUP_MODE docker
+# starts the container as the Unraid template does: Docker's private cgroup
+# namespace with SYS_ADMIN for the bootstrapper, and tmpfs for /run and
+# /tmp.
 set -u
 TARBALL=${1:?usage: sh first-boot.sh SOURCE.tar.gz [UOS_VERSION]}
 VERSION=${2:-latest}
@@ -88,12 +92,13 @@ machine_id() {
 
 start() {
     case ${CGROUP_MODE:-podman} in
-        podman) set -- --systemd=always ;;
+        podman) set -- --systemd=always -v "$WORK/journal:/var/log/journal" ;;
         docker) set -- --cgroupns=private --cap-add SYS_ADMIN --tmpfs /run:exec --tmpfs /run/lock --tmpfs /tmp:exec ;;
         *) echo "CGROUP_MODE is podman or docker" >&2; return 1 ;;
     esac
     "$ENGINE" run -d --name "$NAME" --hostname unifios-test --network "$NET" "$@" --cap-add NET_ADMIN --cap-add NET_RAW \
-        -v "$WORK/appdata:/unifios" -e UOS_VERSION="$VERSION" "$TAG" >/dev/null
+        -v "$WORK/appdata:/unifios" -e UOS_VERSION="$VERSION" \
+        -e UNIFIOS_ALLOW_DOWNGRADE="${ALLOW_DOWNGRADE:-}" "$TAG" >/dev/null
 }
 
 # probe ADDRESS PORT: whether a container on the test network opens tcp PORT.
@@ -101,7 +106,7 @@ probe() {
     "$ENGINE" run --rm --network "$NET" "$PROBE" nc -z -w 5 "$1" "$2" >/dev/null 2>&1
 }
 
-mkdir -p "$WORK/src" "$WORK/appdata" && tar -xzf "$TARBALL" -C "$WORK/src" || exit 1
+mkdir -p "$WORK/src" "$WORK/appdata" "$WORK/journal" && tar -xzf "$TARBALL" -C "$WORK/src" || exit 1
 echo "INFO source $(sha256sum "$TARBALL")"
 if [ "$ENGINE" = podman ]; then set -- --format docker; else set --; fi
 if "$ENGINE" build "$@" -q -t "$TAG" "$WORK/src" >/dev/null 2>"$WORK/build.err"; then
@@ -212,9 +217,9 @@ wait_systemd 900 || result FAIL "systemd reaches a final state after a recreate"
 boots=$("$ENGINE" exec "$NAME" journalctl --list-boots --no-pager 2>/dev/null | grep -c -E '[0-9a-f]{32}')
 boots=${boots:-0}
 if [ "$boots" -ge 3 ]; then
-    result PASS "the journal in appdata keeps the boots before a recreate" "$boots boots listed"
+    result PASS "the persistent journal keeps the boots before a recreate" "$boots boots listed"
 else
-    result FAIL "the journal in appdata keeps the boots before a recreate" "$boots boots listed, 3 expected"
+    result FAIL "the persistent journal keeps the boots before a recreate" "$boots boots listed, 3 expected"
 fi
 if [ -n "$first_id" ] && [ "$(machine_id)" = "$first_id" ]; then
     result PASS "a recreate keeps the machine ID" "$first_id"
@@ -247,11 +252,28 @@ fi
 
 "$ENGINE" rm -f "$NAME" >/dev/null 2>&1
 VERSION=6.0.21
-start || { result FAIL "container starts with another version" "$ENGINE run failed"; exit 1; }
-if wait_log 'starting UniFi OS Server 6.0.21' 1800; then
-    result PASS "a recreate with UOS_VERSION 6.0.21 installs 6.0.21" "$("$ENGINE" logs "$NAME" 2>&1 | grep -E 'unpacked:' | tail -n 1)"
+start || { result FAIL "container starts with an older version" "$ENGINE run failed"; exit 1; }
+waited=0
+while [ "$waited" -lt 300 ] && [ "$("$ENGINE" inspect -f '{{.State.Running}}' "$NAME" 2>/dev/null)" = true ]; do
+    sleep 5
+    waited=$((waited + 5))
+done
+refusal=$("$ENGINE" logs "$NAME" 2>&1 | grep -E 'UNIFIOS_ALLOW_DOWNGRADE=true' | tail -n 1)
+last_run=$(as_owner cat "$WORK/appdata/last-run.json" 2>/dev/null | tr -d ' \n')
+if [ -n "$refusal" ] && ! "$ENGINE" logs "$NAME" 2>&1 | grep -q 'removing the previous unpack' \
+    && [ -n "$last_run" ] && ! printf '%s' "$last_run" | grep -q '6.0.21'; then
+    result PASS "an older build on newer data is refused before anything changes" "$last_run kept; ${refusal#unifios: }"
 else
-    result FAIL "a recreate with UOS_VERSION 6.0.21 installs 6.0.21" "$("$ENGINE" logs "$NAME" 2>&1 | grep -E '^unifios:' | tail -n 3 | tr '\n' ' ')"
+    result FAIL "an older build on newer data is refused before anything changes" "last-run '$last_run'; $("$ENGINE" logs "$NAME" 2>&1 | grep -E '^unifios:' | tail -n 3 | tr '\n' ' ')"
+fi
+
+"$ENGINE" rm -f "$NAME" >/dev/null 2>&1
+ALLOW_DOWNGRADE=true
+start || { result FAIL "container starts with an older version allowed" "$ENGINE run failed"; exit 1; }
+if wait_log 'starting UniFi OS Server 6.0.21' 1800; then
+    result PASS "UNIFIOS_ALLOW_DOWNGRADE=true installs the older 6.0.21" "$("$ENGINE" logs "$NAME" 2>&1 | grep -E 'unpacked:' | tail -n 1)"
+else
+    result FAIL "UNIFIOS_ALLOW_DOWNGRADE=true installs the older 6.0.21" "$("$ENGINE" logs "$NAME" 2>&1 | grep -E '^unifios:' | tail -n 3 | tr '\n' ' ')"
 fi
 wait_systemd 900 || result FAIL "systemd reaches a final state after the version change" "'$state' after $waited s"
 if [ -n "$first_id" ] && [ "$(machine_id)" = "$first_id" ]; then

@@ -79,7 +79,14 @@ pub fn prepare(
             .strip_prefix("/")
             .context(|| format!("{} is not absolute", path.display()))?
             .to_path_buf();
-        if mounts.is_mount_point(path) {
+        if let Some(mount) = mounts.at(path) {
+            if mount.fs_type == "tmpfs" {
+                crate::log(&format!(
+                    "warning: {} is a tmpfs the container runtime mounted, so what is kept there is lost at every restart; map a folder to {} to keep it",
+                    path.display(),
+                    path.display()
+                ));
+            }
             let seed = is_empty(path)?;
             crate::log(&format!(
                 "{} is a volume of its own{}",

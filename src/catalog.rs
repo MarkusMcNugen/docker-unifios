@@ -57,7 +57,7 @@ pub fn below_floor(version: &str) -> Result<Option<String>> {
 }
 
 /// A version's numbers, for ordering 5.1.9 below 5.1.42.
-fn version_key(version: &str) -> Result<Vec<u64>> {
+pub fn version_key(version: &str) -> Result<Vec<u64>> {
     version
         .split('.')
         .map(|part| part.parse::<u64>().context(|| format!("version {version}")))
