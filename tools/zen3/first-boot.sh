@@ -99,11 +99,15 @@ ping=""
 waited=0
 while [ "$waited" -lt 600 ]; do
     ping=$(podman exec "$NAME" curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1/api/ping 2>/dev/null)
-    [ "$ping" = 200 ] && break
+    case $ping in 2??) break ;; esac
     sleep 15
     waited=$((waited + 15))
 done
-if [ "$ping" = 200 ]; then result PASS "UniFi OS answers /api/ping" "after about $waited s more"; else result FAIL "UniFi OS answers /api/ping" "HTTP ${ping:-none}"; fi
+# Ubiquiti's own health check is curl --fail, which takes any 2xx answer.
+case $ping in
+    2??) result PASS "UniFi OS answers /api/ping" "HTTP $ping after about $waited s more" ;;
+    *) result FAIL "UniFi OS answers /api/ping" "HTTP ${ping:-none}" ;;
+esac
 echo "INFO listening sockets:"
 podman exec "$NAME" ss -H -ltnup 2>/dev/null | awk '{print "INFO   " $1, $5, $7}' | sort -u
 
