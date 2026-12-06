@@ -17,6 +17,8 @@ use crate::error::{Context, Error, Result};
 use crate::log;
 
 const ATTEMPTS: u32 = 4;
+/// Hosts a Debian package may be downloaded from.
+const DEBIAN_HOSTS: [&str; 2] = ["https://deb.debian.org/", "https://snapshot.debian.org/"];
 const PROGRESS_STEP: u64 = 64 << 20;
 
 fn agent() -> Agent {
@@ -208,4 +210,55 @@ fn download(agent: &Agent, build: &Build, partial: &Path) -> Result<()> {
     out.sync_all()
         .context(|| format!("flush {}", partial.display()))?;
     Ok(())
+}
+
+/// Makes `dest` hold a Debian package of `size` bytes with SHA-256
+/// `sha256`: a file already there that matches is kept, otherwise each of
+/// `urls` is tried in turn until one gives a match. Every address must be
+/// https on deb.debian.org or snapshot.debian.org.
+pub fn debian_package(urls: &[String], size: u64, sha256: &str, dest: &Path) -> Result<()> {
+    if matches(dest, Some(size), sha256)? {
+        return Ok(());
+    }
+    if let Some(parent) = dest.parent() {
+        fs::create_dir_all(parent).context(|| format!("create {}", parent.display()))?;
+    }
+    let agent = agent();
+    let mut failures = Vec::new();
+    for url in urls {
+        if !DEBIAN_HOSTS.iter().any(|host| url.starts_with(host)) {
+            failures.push(format!(
+                "{url} is not on deb.debian.org or snapshot.debian.org"
+            ));
+            continue;
+        }
+        match fetch_whole(&agent, url, size) {
+            Ok(bytes) => {
+                let got = data_encoding::HEXLOWER.encode(&Sha256::digest(&bytes));
+                if bytes.len() as u64 == size && got == sha256 {
+                    let partial = dest.with_extension("partial");
+                    fs::write(&partial, &bytes)
+                        .context(|| format!("write {}", partial.display()))?;
+                    return fs::rename(&partial, dest)
+                        .context(|| format!("move {} into place", dest.display()));
+                }
+                failures.push(format!(
+                    "{url} gave {} bytes with SHA-256 {got}",
+                    bytes.len()
+                ));
+            }
+            Err(error) => failures.push(error.to_string()),
+        }
+    }
+    Err(Error::new(failures.join("; ")))
+}
+
+fn fetch_whole(agent: &Agent, url: &str, size: u64) -> Result<Vec<u8>> {
+    let mut response = agent.get(url).call().context(|| format!("GET {url}"))?;
+    response
+        .body_mut()
+        .with_config()
+        .limit(size + 1)
+        .read_to_vec()
+        .context(|| format!("read {url}"))
 }

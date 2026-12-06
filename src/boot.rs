@@ -23,7 +23,7 @@ use crate::catalog::{self, Build};
 use crate::error::{Context, Error, Result};
 use crate::system::{self, Mounts};
 use crate::unpack::{self, Rules};
-use crate::{fetch, firewall, layout, log, manager, oci, zipread};
+use crate::{debian, fetch, firewall, layout, log, manager, oci, zipread};
 
 const OWN_DIR: &str = "/.unifios";
 const OVERLAY_DIR: &str = "/.unifios/overlay";
@@ -458,6 +458,7 @@ fn install(
     appdata: &Path,
     mounts: &Mounts,
     marker: Option<&Installed>,
+    debian_mode: debian::Mode,
 ) -> Result<Installed> {
     if marker.is_some()
         || Path::new("/usr/lib/version").exists()
@@ -491,6 +492,10 @@ fn install(
     report_setid(&counts.setid_removed)?;
     apply_overlay(Path::new(OVERLAY_DIR), Path::new("/"))?;
     mask_units()?;
+    if debian_mode == debian::Mode::Tested {
+        let updates = debian::updates_for(&build.version, &build.platform)?;
+        debian::install_tested(&updates, &appdata.join("cache").join("debian"))?;
+    }
     fs::create_dir_all(STATE_DIR).context(|| format!("create {STATE_DIR}"))?;
     fs::write(Path::new(STATE_DIR).join("portmap.json"), &portmap)
         .context(|| "keep portmap.json".to_string())?;
@@ -807,6 +812,7 @@ fn major_of(version: &str) -> Result<u32> {
 
 pub fn run() -> Result<Infallible> {
     check_settings()?;
+    let debian_mode = debian::mode(setting("UNIFIOS_DEBIAN_UPDATES")?.as_deref())?;
     let mut build = catalog::choose(
         setting("UOS_VERSION")?.as_deref(),
         setting("UOS_INSTALLER_URL")?.as_deref(),
@@ -848,8 +854,11 @@ pub fn run() -> Result<Infallible> {
             ));
             m
         }
-        other => install(&build, &appdata, &mounts, other.as_ref())?,
+        other => install(&build, &appdata, &mounts, other.as_ref(), debian_mode)?,
     };
+    if debian_mode == debian::Mode::Latest {
+        debian::install_latest()?;
+    }
 
     if let Some(address) = setting("UOS_SYSTEM_IP")? {
         set_system_ip(major_of(&installed.version)?, &address)?;

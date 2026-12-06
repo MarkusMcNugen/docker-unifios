@@ -9,6 +9,7 @@
 
 mod boot;
 mod catalog;
+mod debian;
 mod error;
 mod fetch;
 mod firewall;
