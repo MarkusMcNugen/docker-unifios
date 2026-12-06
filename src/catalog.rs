@@ -1,0 +1,258 @@
+//! The UniFi OS Server builds this release knows, each with the address,
+//! size and SHA-256 of its installer, and the choice of build from the
+//! container's settings: UOS_VERSION picks a known build, or
+//! UOS_INSTALLER_URL names one on Ubiquiti's download servers that the
+//! catalog does not list. Such a build is checked against
+//! UOS_INSTALLER_SHA256 when it is given, or else against the .sha256sum
+//! file Ubiquiti serves beside every installer.
+
+use serde::Deserialize;
+
+use crate::error::{Context, Error, Result};
+
+const CATALOG: &str = include_str!("../catalog/uos.json");
+
+/// Hosts an installer may be downloaded from.
+const UBIQUITI_HOSTS: [&str; 3] = ["fw-download.ubnt.com", "fw-download.ui.com", "dl.ui.com"];
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct Build {
+    pub version: String,
+    pub channel: String,
+    pub platform: String,
+    pub url: String,
+    pub size: Option<u64>,
+    /// None when the hash is to be read from `<url>.sha256sum`.
+    pub sha256: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct Catalog {
+    builds: Vec<Build>,
+}
+
+/// A version's numbers, for ordering 5.1.9 below 5.1.42.
+fn version_key(version: &str) -> Result<Vec<u64>> {
+    version
+        .split('.')
+        .map(|part| part.parse::<u64>().context(|| format!("version {version}")))
+        .collect()
+}
+
+/// The newest of `builds`, by version number.
+fn newest<'a>(builds: impl Iterator<Item = &'a Build>) -> Result<Option<&'a Build>> {
+    let mut best: Option<(&Build, Vec<u64>)> = None;
+    for build in builds {
+        let key = version_key(&build.version)?;
+        if best.as_ref().is_none_or(|(_, top)| key > *top) {
+            best = Some((build, key));
+        }
+    }
+    Ok(best.map(|(build, _)| build))
+}
+
+/// Ubiquiti's name for the platform this binary was built for.
+pub fn platform() -> Result<&'static str> {
+    match std::env::consts::ARCH {
+        "x86_64" => Ok("linux-x64"),
+        "aarch64" => Ok("linux-arm64"),
+        other => Err(Error::new(format!(
+            "UniFi OS Server has no build for {other}"
+        ))),
+    }
+}
+
+pub fn is_sha256(s: &str) -> bool {
+    s.len() == 64
+        && s.bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+/// The host part of an https URL: everything before the first `/`, `?` or
+/// `#` after the scheme. A URL with credentials or a port is refused.
+fn https_host(url: &str) -> Result<&str> {
+    let rest = url
+        .strip_prefix("https://")
+        .ok_or_else(|| Error::new(format!("{url} is not an https address")))?;
+    let host = match rest.find(['/', '?', '#']) {
+        Some(end) => &rest[..end],
+        None => rest,
+    };
+    if host.is_empty() || host.contains(['@', ':']) {
+        return Err(Error::new(format!("{url} names no plain host")));
+    }
+    Ok(host)
+}
+
+/// Refuses an address that is not https on one of Ubiquiti's download servers.
+pub fn check_address(url: &str) -> Result<()> {
+    let host = https_host(url)?;
+    if UBIQUITI_HOSTS.contains(&host) {
+        Ok(())
+    } else {
+        Err(Error::new(format!(
+            "{host} is not one of Ubiquiti's download servers ({})",
+            UBIQUITI_HOSTS.join(", ")
+        )))
+    }
+}
+
+/// The build the settings ask for. `version` is UOS_VERSION; `url`,
+/// `sha256` and `size` are UOS_INSTALLER_URL, UOS_INSTALLER_SHA256 and
+/// UOS_INSTALLER_SIZE.
+pub fn choose(
+    version: Option<&str>,
+    url: Option<&str>,
+    sha256: Option<&str>,
+    size: Option<&str>,
+) -> Result<Build> {
+    let platform = platform()?;
+    if let Some(url) = url {
+        check_address(url)?;
+        let sha256 = match sha256 {
+            Some(hash) => {
+                let hash = hash.trim().to_ascii_lowercase();
+                if !is_sha256(&hash) {
+                    return Err(Error::new(
+                        "UOS_INSTALLER_SHA256 is not 64 hexadecimal digits",
+                    ));
+                }
+                Some(hash)
+            }
+            None => None,
+        };
+        let size = match size {
+            Some(text) => Some(
+                text.parse::<u64>()
+                    .context(|| format!("UOS_INSTALLER_SIZE {text:?}"))?,
+            ),
+            None => None,
+        };
+        let version = match version {
+            Some(v) => v.to_string(),
+            None => "given by address".to_string(),
+        };
+        return Ok(Build {
+            version,
+            channel: "given by address".to_string(),
+            platform: platform.to_string(),
+            url: url.to_string(),
+            size,
+            sha256,
+        });
+    }
+    let catalog: Catalog =
+        serde_json::from_str(CATALOG).context(|| "the built-in catalog".to_string())?;
+    let wanted = version.unwrap_or("latest");
+    let here = catalog.builds.iter().filter(|b| b.platform == platform);
+    let found = match wanted {
+        "latest" => newest(here)?,
+        "stable" => newest(here.filter(|b| b.channel == "official"))?,
+        exact => catalog
+            .builds
+            .iter()
+            .find(|b| b.version == exact && b.platform == platform),
+    };
+    if let Some(build) = found {
+        return Ok(build.clone());
+    }
+    let known: Vec<&str> = catalog
+        .builds
+        .iter()
+        .filter(|b| b.platform == platform)
+        .map(|b| b.version.as_str())
+        .collect();
+    Err(Error::new(format!(
+        "no UniFi OS Server {wanted} for {platform} is known; known: {}; or give UOS_INSTALLER_URL",
+        known.join(", ")
+    )))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_catalog_entry_is_well_formed() {
+        let catalog: Catalog = serde_json::from_str(CATALOG).unwrap();
+        for b in &catalog.builds {
+            assert!(
+                ["official", "release-candidate"].contains(&b.channel.as_str()),
+                "{}",
+                b.channel
+            );
+            version_key(&b.version).unwrap();
+            let hash = b.sha256.as_deref().unwrap();
+            assert!(is_sha256(hash), "{} {}", b.version, b.platform);
+            assert!(b.size.is_some(), "{} {}", b.version, b.platform);
+            check_address(&b.url).unwrap();
+        }
+    }
+
+    #[test]
+    fn latest_takes_any_stage_and_stable_takes_official_only() {
+        assert_eq!(choose(None, None, None, None).unwrap().version, "6.0.24");
+        assert_eq!(
+            choose(Some("latest"), None, None, None).unwrap().version,
+            "6.0.24"
+        );
+        assert_eq!(
+            choose(Some("stable"), None, None, None).unwrap().version,
+            "5.1.42"
+        );
+        assert_eq!(
+            choose(Some("6.0.21"), None, None, None).unwrap().version,
+            "6.0.21"
+        );
+        assert!(choose(Some("4.0.0"), None, None, None).is_err());
+        assert!(version_key("5.1.9").unwrap() < version_key("5.1.42").unwrap());
+    }
+
+    #[test]
+    fn refuses_an_address_off_ubiquitis_servers() {
+        assert!(choose(None, Some("https://example.com/x"), None, None).is_err());
+        assert!(choose(None, Some("http://fw-download.ubnt.com/x"), None, None).is_err());
+        assert!(
+            choose(
+                None,
+                Some("https://user@fw-download.ubnt.com/x"),
+                None,
+                None
+            )
+            .is_err()
+        );
+        assert!(
+            choose(
+                None,
+                Some("https://fw-download.ubnt.com:8443/x"),
+                None,
+                None
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn takes_an_address_with_or_without_a_hash() {
+        let without = choose(None, Some("https://fw-download.ubnt.com/x"), None, None).unwrap();
+        assert_eq!(without.sha256, None);
+        let hash = "A".repeat(64);
+        let with = choose(
+            None,
+            Some("https://fw-download.ubnt.com/x"),
+            Some(&hash),
+            None,
+        )
+        .unwrap();
+        assert_eq!(with.sha256, Some("a".repeat(64)));
+        assert!(
+            choose(
+                None,
+                Some("https://fw-download.ubnt.com/x"),
+                Some("abc"),
+                None
+            )
+            .is_err()
+        );
+    }
+}

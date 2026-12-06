@@ -1,0 +1,45 @@
+# Releases scripts/check-crate-age.py accepts before they are 14 days old.
+# [[security_crate]]: a security-oriented crate (TLS, cryptography, hashing,
+# certificate roots, secure randomness), locked at its newest release at any
+# age. [[exception]]: one release that fixes a security advisory, with the
+# advisory. Every other release in Cargo.lock needs 14 days.
+
+[[security_crate]]
+crate = "rustls"
+reason = "The TLS library every installer download goes through."
+
+[[security_crate]]
+crate = "rustls-pki-types"
+reason = "rustls's certificate and key types."
+
+[[security_crate]]
+crate = "rustls-webpki"
+reason = "rustls's certificate chain verification."
+
+[[security_crate]]
+crate = "aws-lc-rs"
+reason = "The cryptography provider rustls runs on."
+
+[[security_crate]]
+crate = "aws-lc-sys"
+reason = "AWS-LC itself, beneath aws-lc-rs."
+
+[[security_crate]]
+crate = "webpki-roots"
+reason = "Mozilla's certificate authorities, the only roots the downloads trust."
+
+[[security_crate]]
+crate = "sha2"
+reason = "SHA-256, which every installer and image blob is checked with."
+
+[[security_crate]]
+crate = "sha1"
+reason = "SHA-1 for the version 5 UUID UniFi OS Server requires."
+
+[[security_crate]]
+crate = "digest"
+reason = "The hashing traits sha1 and sha2 implement."
+
+[[security_crate]]
+crate = "getrandom"
+reason = "The operating system's random numbers, which the UUID is made from."

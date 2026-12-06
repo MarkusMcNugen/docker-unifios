@@ -1,0 +1,471 @@
+//! The container's first process. It readies the cgroup tree and drops
+//! SYS_ADMIN before anything else, makes sure the chosen UniFi OS Server
+//! build is unpacked into the container's root, and hands the process to
+//! Ubiquiti's own entrypoint with the environment Ubiquiti's launcher
+//! gives it; that entrypoint starts systemd.
+
+use std::collections::BTreeMap;
+use std::convert::Infallible;
+use std::ffi::OsString;
+use std::fs;
+use std::io;
+use std::os::unix::fs::{PermissionsExt, chown, symlink};
+use std::os::unix::process::CommandExt;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use serde::{Deserialize, Serialize};
+use sha1::{Digest, Sha1};
+
+use crate::catalog::{self, Build};
+use crate::error::{Context, Error, Result};
+use crate::system::{self, Mounts};
+use crate::unpack::{self, Rules};
+use crate::{fetch, layout, log, oci, zipread};
+
+const OWN_DIR: &str = "/.unifios";
+const OVERLAY_DIR: &str = "/.unifios/overlay";
+const STATE_DIR: &str = "/.unifios/state";
+/// RFC 4122's DNS namespace, which UOS_UUID's version 5 UUID is made in.
+const DNS_NAMESPACE: [u8; 16] = [
+    0x6b, 0xa7, 0xb8, 0x10, 0x9d, 0xad, 0x11, 0xd1, 0x80, 0xb4, 0x00, 0xc0, 0x4f, 0xd4, 0x30, 0xc8,
+];
+
+/// What the container's root holds, written once an unpack has finished.
+#[derive(Debug, Serialize, Deserialize, PartialEq)]
+struct Installed {
+    version: String,
+    url: String,
+    sha256: String,
+    command: Vec<String>,
+}
+
+/// A setting from the environment; empty counts as unset.
+fn setting(name: &str) -> Result<Option<String>> {
+    match std::env::var(name) {
+        Ok(value) if value.trim().is_empty() => Ok(None),
+        Ok(value) => Ok(Some(value.trim().to_string())),
+        Err(std::env::VarError::NotPresent) => Ok(None),
+        Err(error) => Err(Error::new(format!("{name}: {error}"))),
+    }
+}
+
+fn remove_any(path: &Path) -> Result<()> {
+    match fs::symlink_metadata(path) {
+        Ok(meta) if meta.is_dir() => {
+            fs::remove_dir_all(path).context(|| format!("remove {}", path.display()))
+        }
+        Ok(_) => fs::remove_file(path).context(|| format!("remove {}", path.display())),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(Error::new(format!("{}: {error}", path.display()))),
+    }
+}
+
+fn read_marker() -> Result<Option<Installed>> {
+    let path = Path::new(STATE_DIR).join("installed.json");
+    match fs::read(&path) {
+        Ok(bytes) => serde_json::from_slice(&bytes)
+            .map(Some)
+            .context(|| format!("parse {}", path.display())),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(Error::new(format!("{}: {error}", path.display()))),
+    }
+}
+
+fn is_installed(marker: &Installed, build: &Build) -> bool {
+    match &build.sha256 {
+        Some(hash) => &marker.sha256 == hash,
+        None => marker.url == build.url,
+    }
+}
+
+/// Removes everything a previous unpack left in the root, keeping our own
+/// files and every mount with the folders that lead to it.
+fn clean_root(mounts: &Mounts) -> Result<()> {
+    let keep: Vec<PathBuf> = mounts
+        .paths()
+        .filter(|p| *p != Path::new("/"))
+        .map(Path::to_path_buf)
+        .chain([PathBuf::from(OWN_DIR)])
+        .collect();
+    clean_below(Path::new("/"), &keep)
+}
+
+fn clean_below(dir: &Path, keep: &[PathBuf]) -> Result<()> {
+    for child in fs::read_dir(dir).context(|| format!("list {}", dir.display()))? {
+        let path = child.context(|| format!("list {}", dir.display()))?.path();
+        if keep.contains(&path) {
+            continue;
+        }
+        if keep.iter().any(|k| k.starts_with(&path)) {
+            if fs::symlink_metadata(&path)
+                .context(|| format!("inspect {}", path.display()))?
+                .is_dir()
+            {
+                clean_below(&path, keep)?;
+            }
+            continue;
+        }
+        remove_any(&path)?;
+    }
+    Ok(())
+}
+
+/// What the unpack must leave alone: our own files, Docker's files and every
+/// mount except Ubiquiti's persistent paths, which have rules of their own.
+fn skip_list(mounts: &Mounts, persistent: &[(String, PathBuf)]) -> Result<Vec<PathBuf>> {
+    let mut skip: Vec<PathBuf> = [
+        ".unifios",
+        "proc",
+        "sys",
+        "dev",
+        "etc/hosts",
+        "etc/hostname",
+        "etc/resolv.conf",
+    ]
+    .iter()
+    .map(PathBuf::from)
+    .collect();
+    for path in mounts.paths() {
+        if path == Path::new("/") || persistent.iter().any(|(_, p)| p == path) {
+            continue;
+        }
+        let rel = path
+            .strip_prefix("/")
+            .context(|| format!("mount point {} is not absolute", path.display()))?;
+        skip.push(rel.to_path_buf());
+    }
+    Ok(skip)
+}
+
+/// Copies our hardening files over the unpacked root.
+fn apply_overlay(from: &Path, to: &Path) -> Result<()> {
+    if !from.is_dir() {
+        return Ok(());
+    }
+    for child in fs::read_dir(from).context(|| format!("list {}", from.display()))? {
+        let child = child.context(|| format!("list {}", from.display()))?;
+        let source = child.path();
+        let target = to.join(child.file_name());
+        let meta =
+            fs::symlink_metadata(&source).context(|| format!("inspect {}", source.display()))?;
+        if meta.file_type().is_symlink() {
+            let link = fs::read_link(&source).context(|| format!("read {}", source.display()))?;
+            remove_any(&target)?;
+            symlink(&link, &target).context(|| format!("link {}", target.display()))?;
+        } else if meta.is_dir() {
+            fs::create_dir_all(&target).context(|| format!("create {}", target.display()))?;
+            apply_overlay(&source, &target)?;
+        } else {
+            remove_any(&target)?;
+            fs::copy(&source, &target).context(|| format!("copy {}", target.display()))?;
+            fs::set_permissions(
+                &target,
+                fs::Permissions::from_mode(meta.permissions().mode()),
+            )
+            .context(|| format!("chmod {}", target.display()))?;
+        }
+    }
+    Ok(())
+}
+
+/// The version in an installer's file name, such as 6.0.21 in
+/// 37c2-linux-x64-6.0.21-<id>.21-x64.
+fn version_in_url(url: &str) -> Option<String> {
+    let name = url.rsplit('/').next()?;
+    name.split('-')
+        .find(|part| {
+            let pieces: Vec<&str> = part.split('.').collect();
+            pieces.len() == 3
+                && pieces
+                    .iter()
+                    .all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()))
+        })
+        .map(str::to_string)
+}
+
+fn uuid_v5(name: &[u8]) -> String {
+    let mut hasher = Sha1::new();
+    hasher.update(DNS_NAMESPACE);
+    hasher.update(name);
+    let digest = hasher.finalize();
+    let mut bytes = [0u8; 16];
+    bytes.copy_from_slice(&digest[..16]);
+    bytes[6] = (bytes[6] & 0x0f) | 0x50;
+    bytes[8] = (bytes[8] & 0x3f) | 0x80;
+    let hex = data_encoding::HEXLOWER.encode(&bytes);
+    format!(
+        "{}-{}-{}-{}-{}",
+        &hex[0..8],
+        &hex[8..12],
+        &hex[12..16],
+        &hex[16..20],
+        &hex[20..32]
+    )
+}
+
+/// The UOS_UUID this install keeps: the one Ubiquiti's entrypoint saved in
+/// /data/uos_uuid, else UOS_UUID from the settings, else a new version 5
+/// UUID, the version UniFi Network requires.
+fn uos_uuid() -> Result<String> {
+    match fs::read_to_string("/data/uos_uuid") {
+        Ok(saved) => {
+            let saved = saved.trim();
+            if !saved.is_empty() {
+                return Ok(saved.to_string());
+            }
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(error) => return Err(Error::new(format!("/data/uos_uuid: {error}"))),
+    }
+    if let Some(given) = setting("UOS_UUID")? {
+        if given.len() != 36 || given.as_bytes().get(14) != Some(&b'5') {
+            return Err(Error::new(format!(
+                "UOS_UUID {given} is not a version 5 UUID"
+            )));
+        }
+        return Ok(given.to_ascii_lowercase());
+    }
+    let mut name = [0u8; 32];
+    getrandom::fill(&mut name).context(|| "read random bytes for UOS_UUID".to_string())?;
+    Ok(uuid_v5(&name))
+}
+
+fn user_ids(user: &str) -> Result<(u32, u32)> {
+    let passwd = fs::read_to_string("/etc/passwd").context(|| "read /etc/passwd".to_string())?;
+    for line in passwd.lines() {
+        let fields: Vec<&str> = line.split(':').collect();
+        if fields.first() == Some(&user) && fields.len() > 3 {
+            let uid = fields[2].parse().context(|| format!("{user}'s uid"))?;
+            let gid = fields[3].parse().context(|| format!("{user}'s gid"))?;
+            return Ok((uid, gid));
+        }
+    }
+    Err(Error::new(format!("/etc/passwd has no user {user}")))
+}
+
+/// Tells UniFi Network the address devices reach it at, as its
+/// system_ip property.
+fn set_system_ip(major: u32, address: &str) -> Result<()> {
+    if !address
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || b".-:".contains(&b))
+    {
+        return Err(Error::new(format!(
+            "UOS_SYSTEM_IP {address:?} is not a host name or address"
+        )));
+    }
+    let dir = if major >= 6 {
+        Path::new("/data/unifi/data")
+    } else {
+        Path::new("/var/lib/unifi")
+    };
+    let (uid, gid) = user_ids("unifi")?;
+    let mut created = Vec::new();
+    for ancestor in dir.ancestors().collect::<Vec<_>>().into_iter().rev() {
+        if !ancestor.exists() {
+            fs::create_dir(ancestor).context(|| format!("create {}", ancestor.display()))?;
+            created.push(ancestor.to_path_buf());
+        }
+    }
+    for path in &created {
+        chown(path, Some(uid), Some(gid)).context(|| format!("chown {}", path.display()))?;
+    }
+    let file = dir.join("system.properties");
+    let existing = match fs::read_to_string(&file) {
+        Ok(text) => text,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => String::new(),
+        Err(error) => return Err(Error::new(format!("{}: {error}", file.display()))),
+    };
+    let mut lines: Vec<&str> = existing
+        .lines()
+        .filter(|l| !l.starts_with("system_ip="))
+        .collect();
+    let line = format!("system_ip={address}");
+    lines.push(&line);
+    fs::write(&file, lines.join("\n") + "\n").context(|| format!("write {}", file.display()))?;
+    chown(&file, Some(uid), Some(gid)).context(|| format!("chown {}", file.display()))
+}
+
+fn install(
+    build: &Build,
+    appdata: &Path,
+    mounts: &Mounts,
+    marker: Option<&Installed>,
+) -> Result<Installed> {
+    if marker.is_some()
+        || Path::new("/usr/lib/version").exists()
+        || Path::new("/sbin/init").exists()
+    {
+        log("removing the previous unpack from the container's root");
+        clean_root(mounts)?;
+    }
+    let installers = appdata.join("cache").join("installers");
+    let installer = installers.join(format!(
+        "unifi-os-server-{}-{}",
+        build.version, build.platform
+    ));
+    let sha256 = fetch::installer(build, &installer)?;
+    let archive = zipread::Archive::open(&installer)?;
+    let mounts_json = archive.read_small("mounts.json", 1 << 20)?;
+    let portmap = archive.read_small("portmap.json", 1 << 20)?;
+    let work = appdata.join("cache").join("unpack");
+    remove_any(&work)?;
+    log("checking and unpacking the image inside the installer");
+    let image = oci::extract(archive.reader(archive.entry("image.tar")?)?, &work)?;
+    let persistent = layout::persistent_paths(&mounts_json)?;
+    let rules = Rules {
+        skip: skip_list(mounts, &persistent)?,
+        persistent: layout::prepare(appdata, mounts, &persistent)?,
+    };
+    let counts = unpack::apply(&image.layers, Path::new("/"), &rules)?;
+    remove_any(&work)?;
+    apply_overlay(Path::new(OVERLAY_DIR), Path::new("/"))?;
+    fs::create_dir_all(STATE_DIR).context(|| format!("create {STATE_DIR}"))?;
+    fs::write(Path::new(STATE_DIR).join("portmap.json"), &portmap)
+        .context(|| "keep portmap.json".to_string())?;
+    let installed = Installed {
+        version: build.version.clone(),
+        url: build.url.clone(),
+        sha256,
+        command: image.command,
+    };
+    let marker_bytes =
+        serde_json::to_vec_pretty(&installed).context(|| "write the install marker".to_string())?;
+    fs::write(Path::new(STATE_DIR).join("installed.json"), marker_bytes)
+        .context(|| "write the install marker".to_string())?;
+    log(&format!(
+        "UniFi OS Server {} is unpacked: {} entries written, {} whiteouts applied, {} left alone",
+        installed.version, counts.written, counts.whiteouts, counts.skipped
+    ));
+    Ok(installed)
+}
+
+fn major_of(version: &str) -> Result<u32> {
+    let major = version
+        .split('.')
+        .next()
+        .ok_or_else(|| Error::new(format!("version {version} has no major number")))?;
+    major
+        .parse()
+        .context(|| format!("the major number of version {version}"))
+}
+
+pub fn run() -> Result<Infallible> {
+    let mounts = Mounts::read()?;
+    let mode = system::prepare_cgroups(&mounts)?;
+    log(&format!(
+        "cgroup tree ready in the {mode:?} namespace; SYS_ADMIN is dropped"
+    ));
+
+    let appdata =
+        PathBuf::from(setting("UNIFIOS_APPDATA")?.unwrap_or_else(|| "/unifios".to_string()));
+    let mut build = catalog::choose(
+        setting("UOS_VERSION")?.as_deref(),
+        setting("UOS_INSTALLER_URL")?.as_deref(),
+        setting("UOS_INSTALLER_SHA256")?.as_deref(),
+        setting("UOS_INSTALLER_SIZE")?.as_deref(),
+    )?;
+    if build.version == "given by address" {
+        build.version = version_in_url(&build.url).ok_or_else(|| {
+            Error::new("the installer's file name holds no version; give UOS_VERSION beside UOS_INSTALLER_URL")
+        })?;
+    }
+
+    let marker = read_marker()?;
+    let installed = match marker {
+        Some(m) if is_installed(&m, &build) => {
+            log(&format!(
+                "UniFi OS Server {} is already unpacked",
+                m.version
+            ));
+            m
+        }
+        other => install(&build, &appdata, &mounts, other.as_ref())?,
+    };
+
+    if let Some(address) = setting("UOS_SYSTEM_IP")? {
+        set_system_ip(major_of(&installed.version)?, &address)?;
+        log(&format!(
+            "UniFi Network will tell devices to inform at {address}"
+        ));
+    }
+
+    let platform = catalog::platform()?;
+    let mut env: BTreeMap<OsString, OsString> = std::env::vars_os().collect();
+    for (name, value) in [
+        ("container", "podman".to_string()),
+        ("APP_MODEL", "UOSSERVER".to_string()),
+        ("PRODUCT_NAME", "UniFi OS Server".to_string()),
+        ("FIRMWARE_PLATFORM", platform.to_string()),
+        ("APP_VERSION", format!("v{}", installed.version)),
+        ("UOS_UUID", uos_uuid()?),
+    ] {
+        env.insert(name.into(), value.into());
+    }
+    let (program, args) = installed
+        .command
+        .split_first()
+        .ok_or_else(|| Error::new("the install marker names no command"))?;
+    log(&format!(
+        "starting UniFi OS Server {} with {}",
+        installed.version,
+        installed.command.join(" ")
+    ));
+    let error = Command::new(program)
+        .args(args)
+        .env_clear()
+        .envs(&env)
+        .exec();
+    Err(Error::new(format!("start {program}: {error}")))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reads_the_version_in_an_installer_name() {
+        let url = "https://fw-download.ubnt.com/data/unifi-os-server/37c2-linux-x64-6.0.21-f1a1e11d-30fa-4687-94b1-07229690ad6a.21-x64";
+        assert_eq!(version_in_url(url).as_deref(), Some("6.0.21"));
+        assert_eq!(version_in_url("https://fw-download.ubnt.com/data/x"), None);
+    }
+
+    #[test]
+    fn makes_version_5_uuids() {
+        let id = uuid_v5(b"name");
+        assert_eq!(id.len(), 36);
+        assert_eq!(id.as_bytes()[14], b'5');
+        assert!(matches!(id.as_bytes()[19], b'8' | b'9' | b'a' | b'b'));
+        assert_eq!(uuid_v5(b"name"), id);
+    }
+
+    #[test]
+    fn reads_major_versions() {
+        assert_eq!(major_of("6.0.21").unwrap(), 6);
+        assert!(major_of("v6.0.21").is_err());
+    }
+
+    #[test]
+    fn matches_a_build_by_hash_or_by_address() {
+        let marker = Installed {
+            version: "6.0.21".into(),
+            url: "u".into(),
+            sha256: "h".into(),
+            command: vec![],
+        };
+        let mut build = Build {
+            version: "6.0.21".into(),
+            channel: "release".into(),
+            platform: "linux-x64".into(),
+            url: "u".into(),
+            size: None,
+            sha256: Some("h".into()),
+        };
+        assert!(is_installed(&marker, &build));
+        build.sha256 = Some("other".into());
+        assert!(!is_installed(&marker, &build));
+        build.sha256 = None;
+        assert!(is_installed(&marker, &build));
+    }
+}
