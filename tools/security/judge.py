@@ -11,9 +11,10 @@ per finding: accepted, with the reason, or not accepted. Exits 1 when a
 finding is not accepted or a named source has no report, since a scan that
 wrote nothing has not shown there is nothing.
 
-ACCEPTED holds one accepted finding a line: the tool, the finding's id, where
-it may occur and the reason, separated by tabs; lines starting with # are
-comments. A semgrep id is its rule, and where is searched in the finding's
+ACCEPTED holds one accepted kind of finding a line: the tool, a regular
+expression the finding's id must match in full, where it may occur and the
+reason, separated by tabs; lines starting with # are comments. A trivy
+vulnerability's where ends in fixed=<version> or no-fix. A semgrep id is its rule, and where is searched in the finding's
 path and line. A trivy id is the vulnerability's id or the secret's rule, and
 where is searched in the target, package path, package and installed version
 of a vulnerability, or the target and line of a secret. A testssl id is its
@@ -43,8 +44,8 @@ def accepted_list(path):
             if len(fields) != 4 or not all(fields):
                 raise SystemExit(f"{path}:{number}: expected tool, id, where and reason, separated by tabs")
             tool, ident, where, reason = fields
-            rows.append({"tool": tool, "id": ident, "where": re.compile(where), "text": where,
-                         "reason": reason, "used": 0})
+            rows.append({"tool": tool, "id": re.compile(ident), "id_text": ident, "where": re.compile(where),
+                         "text": where, "reason": reason, "used": 0})
     return rows
 
 
@@ -71,8 +72,9 @@ def trivy_findings(data):
     for result in data.get("Results") or []:
         target = result.get("Target", "")
         for vuln in result.get("Vulnerabilities") or []:
+            fix = f"fixed={vuln['FixedVersion']}" if vuln.get("FixedVersion") else "no-fix"
             where = " ".join(part for part in (target, vuln.get("PkgPath", ""), vuln.get("PkgName", ""),
-                                               vuln.get("InstalledVersion", "")) if part)
+                                               vuln.get("InstalledVersion", ""), fix) if part)
             title = " ".join((vuln.get("Title") or "").split())[:120]
             yield ("trivy", vuln.get("VulnerabilityID", ""), vuln.get("Severity", ""), title, where)
         for secret in result.get("Secrets") or []:
@@ -145,7 +147,7 @@ def main():
     for (tool, ident, severity, name, where), count in findings.items():
         times = f" ({count} times)" if count > 1 else ""
         row = next((row for row in accepted
-                    if row["tool"] == tool and row["id"] == ident and row["where"].search(where)), None)
+                    if row["tool"] == tool and row["id"].fullmatch(ident) and row["where"].search(where)), None)
         if row:
             row["used"] += count
             print(f"accepted {tool} {ident} {where}{times}: {row['reason']}")
@@ -157,7 +159,7 @@ def main():
     tools = {SOURCES[source][0] for source in sources}
     for row in accepted:
         if not row["used"] and row["tool"] in tools:
-            print(f"no finding matched accepted {row['tool']} {row['id']} {row['text']}")
+            print(f"no finding matched accepted {row['tool']} {row['id_text']} {row['text']}")
     total = sum(findings.values())
     print(f"{total} findings: {total - refused} accepted, {refused} not accepted; {len(missing)} reports missing")
     return 1 if refused or missing else 0

@@ -1,8 +1,42 @@
-# The findings of tools/security's scanners accepted in docker-unifios, one
-# a line: the tool, the finding's id, where it may occur and the reason,
-# separated by tabs. Where is a regular expression; judge.py says what it is
-# searched in. judge.py fails a run on any other finding.
-semgrep	python.lang.security.audit.dynamic-urllib-use-detected.dynamic-urllib-use-detected	/scripts/check-crate-age\.py:	A test-host script that asks crates.io when each locked crate was published, at addresses built from the crates.io API and a crate name in Cargo.lock; it is not in the image.
-semgrep	python.lang.security.audit.dynamic-urllib-use-detected.dynamic-urllib-use-detected	/scripts/uos-releases\.py:	A release-time script that reads Ubiquiti's release posts; fetch() refuses any address that is not on Ubiquiti's community or download servers over https, and the script is not in the image.
-semgrep	rust.lang.security.insecure-hashes.insecure-hashes	/src/uuid\.rs:	RFC 4122 defines version 5 UUIDs as SHA-1 of a namespace and a name, and UniFi Network requires one for UOS_UUID; nothing relies on SHA-1 resisting collisions.
-semgrep	rust.lang.security.args.args	/src/main\.rs:	The command line chooses between boot and verify; nothing about security depends on it.
+# The kinds of finding of tools/security's scanners accepted in docker-unifios,
+# one a line: the tool, a regular expression the finding's id matches in full,
+# where it may occur and the reason, separated by tabs. Where is a regular
+# expression; judge.py says what it is searched in. judge.py fails a run on
+# any other finding.
+semgrep	python\.lang\.security\.audit\.dynamic-urllib-use-detected\.dynamic-urllib-use-detected	/scripts/check-crate-age\.py:	A test-host script that asks crates.io when each locked crate was published, at addresses built from the crates.io API and a crate name in Cargo.lock; it is not in the image.
+semgrep	python\.lang\.security\.audit\.dynamic-urllib-use-detected\.dynamic-urllib-use-detected	/scripts/uos-releases\.py:	A release-time script that reads Ubiquiti's release posts; fetch() refuses any address that is not on Ubiquiti's community or download servers over https, and the script is not in the image.
+semgrep	rust\.lang\.security\.insecure-hashes\.insecure-hashes	/src/uuid\.rs:	RFC 4122 defines version 5 UUIDs as SHA-1 of a namespace and a name, and UniFi Network requires one for UOS_UUID; nothing relies on SHA-1 resisting collisions.
+semgrep	rust\.lang\.security\.args\.args	/src/main\.rs:	The command line chooses between boot, manager, relay and verify; nothing about security depends on it.
+trivy	.+	\(debian 13\.[0-9]+\) \S+ \S+ no-fix$	A Debian package in Ubiquiti's UniFi OS image with a vulnerability Debian has published no fix for; the weekly tested snapshot installs Debian's fix once one exists.
+trivy	private-key	etc/rabbitmq/ssl/(root|server)\.key:	RabbitMQ's certificate authority and server key, made for each install by uos-rabbitmq-gen-certs-wrapper before RabbitMQ starts; Ubiquiti's image carries no /etc/rabbitmq/ssl.
+trivy	private-key	etc/ssl/private/ssl-cert-snakeoil\.key:	Debian's snakeoil key, which the bootstrapper makes anew for each install with make-ssl-cert after the unpack, in place of the one Ubiquiti's image carries.
+trivy	.+	ace\.jar/BOOT-INF/lib/\S+ ch\.qos\.logback:logback-core 1\.5\.32 fixed=	UniFi Network 10.6.109 bundles logback-core 1.5.32 inside its ace.jar; fixed by 1.5.34; only Ubiquiti can ship it.
+trivy	.+	ace\.jar/BOOT-INF/lib/\S+ com\.fasterxml\.jackson\.core:jackson-core 2\.21\.2 fixed=	UniFi Network 10.6.109 bundles jackson-core 2.21.2 inside its ace.jar; fixed by 2.21.7; only Ubiquiti can ship it.
+trivy	.+	ace\.jar/BOOT-INF/lib/\S+ com\.fasterxml\.jackson\.core:jackson-databind 2\.21\.2 fixed=	UniFi Network 10.6.109 bundles jackson-databind 2.21.2 inside its ace.jar; fixed by 2.21.7; only Ubiquiti can ship it.
+trivy	.+	ace\.jar/BOOT-INF/lib/\S+ com\.google\.guava:guava 33\.3\.1-jre fixed=	UniFi Network 10.6.109 bundles guava 33.3.1-jre inside its ace.jar; fixed by 33.7.2; only Ubiquiti can ship it.
+trivy	.+	ace\.jar/BOOT-INF/lib/\S+ com\.googlecode\.owasp-java-html-sanitizer:owasp-java-html-sanitizer 20240325\.1 fixed=	UniFi Network 10.6.109 bundles owasp-java-html-sanitizer 20240325.1 inside its ace.jar; fixed by 20260101.1; only Ubiquiti can ship it.
+trivy	.+	ace\.jar/BOOT-INF/lib/\S+ com\.rabbitmq:amqp-client 5\.25\.0 fixed=	UniFi Network 10.6.109 bundles amqp-client 5.25.0 inside its ace.jar; fixed by 5.36.1; only Ubiquiti can ship it.
+trivy	.+	ace\.jar/BOOT-INF/lib/\S+ org\.apache\.httpcomponents\.client5:httpclient5 5\.5\.2 fixed=	UniFi Network 10.6.109 bundles httpclient5 5.5.2 inside its ace.jar; fixed by 5.6.3; only Ubiquiti can ship it.
+trivy	.+	ace\.jar/BOOT-INF/lib/\S+ org\.apache\.httpcomponents\.core5:httpcore5(-h2)? 5\.3\.6 fixed=	UniFi Network 10.6.109 bundles httpcore5 and httpcore5-h2 5.3.6 inside its ace.jar; fixed by 5.4.3; only Ubiquiti can ship them.
+trivy	.+	ace\.jar/BOOT-INF/lib/\S+ org\.apache\.httpcomponents:httpclient 4\.5\.5 fixed=	UniFi Network 10.6.109 bundles httpclient 4.5.5 inside its ace.jar; fixed by 4.5.13; only Ubiquiti can ship it.
+trivy	.+	ace\.jar/BOOT-INF/lib/\S+ org\.apache\.logging\.log4j:log4j-api 2\.24\.3 fixed=	UniFi Network 10.6.109 bundles log4j-api 2.24.3 inside its ace.jar; fixed by 2.25.5; only Ubiquiti can ship it.
+trivy	.+	ace\.jar/BOOT-INF/lib/\S+ org\.apache\.tomcat\.embed:tomcat-embed-core 10\.1\.54 fixed=	UniFi Network 10.6.109 bundles tomcat-embed-core 10.1.54 inside its ace.jar; fixed by 10.1.59; only Ubiquiti can ship it.
+trivy	.+	ace\.jar/BOOT-INF/lib/\S+ org\.bouncycastle:bcprov-jdk18on 1\.84 fixed=	UniFi Network 10.6.109 bundles bcprov-jdk18on 1.84 inside its ace.jar; fixed by 1.85; only Ubiquiti can ship it.
+trivy	.+	ace\.jar/BOOT-INF/lib/\S+ org\.postgresql:postgresql 42\.7\.10 fixed=	UniFi Network 10.6.109 bundles the PostgreSQL JDBC driver 42.7.10 inside its ace.jar; fixed by 42.7.12; only Ubiquiti can ship it.
+trivy	.+	ace\.jar/BOOT-INF/lib/\S+ org\.springframework\.amqp:spring-amqp 3\.2\.10 fixed=	UniFi Network 10.6.109 bundles spring-amqp 3.2.10 inside its ace.jar; fixed by 3.2.11; only Ubiquiti can ship it.
+trivy	.+	ace\.jar/BOOT-INF/lib/\S+ org\.springframework\.boot:spring-boot-autoconfigure 3\.5\.14 fixed=	UniFi Network 10.6.109 bundles spring-boot-autoconfigure 3.5.14 inside its ace.jar; fixed by 3.5.15; only Ubiquiti can ship it.
+trivy	.+	ace\.jar/BOOT-INF/lib/\S+ org\.springframework\.data:spring-data-(commons|relational) 3\.5\.11 fixed=	UniFi Network 10.6.109 bundles spring-data-commons and spring-data-relational 3.5.11 inside its ace.jar; fixed by 3.5.12; only Ubiquiti can ship them.
+trivy	.+	ace\.jar/BOOT-INF/lib/\S+ org\.springframework\.data:spring-data-mongodb 4\.5\.11 fixed=	UniFi Network 10.6.109 bundles spring-data-mongodb 4.5.11 inside its ace.jar; fixed by 4.5.12; only Ubiquiti can ship it.
+trivy	.+	ace\.jar/BOOT-INF/lib/\S+ org\.springframework\.retry:spring-retry 2\.0\.12 fixed=	UniFi Network 10.6.109 bundles spring-retry 2.0.12 inside its ace.jar; fixed by 2.0.13; only Ubiquiti can ship it.
+trivy	.+	ace\.jar/BOOT-INF/lib/\S+ org\.springframework:spring-(core|expression|web|webmvc|websocket) 6\.2\.18 fixed=	UniFi Network 10.6.109 bundles Spring Framework 6.2.18 (core, expression, web, webmvc, websocket) inside its ace.jar; fixed by 6.2.19; only Ubiquiti can ship it.
+trivy	.+	ace\.jar/BOOT-INF/lib/\S+ org\.xerial\.snappy:snappy-java 1\.1\.10\.8 fixed=	UniFi Network 10.6.109 bundles snappy-java 1.1.10.8 inside its ace.jar; fixed by 1.1.10.9; only Ubiquiti can ship it.
+testssl	cert_trust|cert_chain_of_trust|cert_extlifeSpan|cert_revocation|overall_grade	^:(443|8444)$	UniFi OS serves the self-signed certificate it makes for each install until its owner installs one in UniFi OS's settings; these findings and the grade follow from that certificate.
+zap	10038	^GET https://[^/]+/	UniFi OS's own web interface, served as Ubiquiti ships it, sets no Content-Security-Policy header.
+zap	10003	^GET https://[^/]+/vendor\.[0-9a-f]+\.js$	A JavaScript library Ubiquiti bundles in UniFi OS's web interface; only Ubiquiti can update it.
+zap	90004	^GET https://[^/]+/	UniFi OS's own web interface, served as Ubiquiti ships it, sets no Cross-Origin-Embedder-, Opener- or Resource-Policy header.
+zap	10110	^GET https://[^/]+/vendor\.[0-9a-f]+\.js$	Functions ZAP calls dangerous inside the libraries Ubiquiti bundles in UniFi OS's web interface.
+zap	10063	^GET https://[^/]+/	UniFi OS's own web interface, served as Ubiquiti ships it, sets no Permissions-Policy header.
+zap	2	^GET https://[^/]+/main\.[0-9a-f]+\.js$	UniFi OS's web interface code names private addresses, such as the defaults it offers for a console's networks.
+zap	10109	^GET https://[^/]+/	Informational: ZAP notes that UniFi OS's interface is a modern single-page application.
+zap	10015	^GET https://[^/]+/	Informational: ZAP asks for a second look at UniFi OS's Cache-Control headers, which Ubiquiti sets.
+zap	10049	^GET https://[^/]+/	Informational: ZAP notes which of UniFi OS's responses a cache may store, as Ubiquiti's headers set them.
