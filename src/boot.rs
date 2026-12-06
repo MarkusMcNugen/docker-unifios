@@ -1,10 +1,11 @@
 //! The container's first process. It readies the cgroup tree and drops
 //! SYS_ADMIN before anything else, makes sure the chosen UniFi OS Server
-//! build is unpacked into the container's root, and hands the process to
-//! Ubiquiti's own entrypoint with the environment Ubiquiti's launcher
-//! gives it; that entrypoint starts systemd.
+//! build is unpacked into the container's root, gives the install a machine
+//! ID of its own, and hands the process to Ubiquiti's own entrypoint with
+//! the environment Ubiquiti's launcher gives it; that entrypoint starts
+//! systemd.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::convert::Infallible;
 use std::ffi::OsString;
 use std::fs;
@@ -16,6 +17,7 @@ use std::process::Command;
 
 use serde::{Deserialize, Serialize};
 use sha1::{Digest, Sha1};
+use sha2::Sha256;
 
 use crate::catalog::{self, Build};
 use crate::error::{Context, Error, Result};
@@ -304,6 +306,113 @@ fn mask_units() -> Result<()> {
     Ok(())
 }
 
+/// The programs that keep their setuid and setgid bits: sudo, which UniFi
+/// OS's services run their helpers through, and D-Bus's activation helper.
+/// Every other regular file is unpacked without those bits.
+const SETID_KEPT: [&str; 2] = ["usr/bin/sudo", "usr/lib/dbus-1.0/dbus-daemon-launch-helper"];
+
+/// Logs the programs unpacked without their setuid and setgid bits, and
+/// warns when a program in `SETID_KEPT` is missing or has neither bit.
+fn report_setid(removed: &BTreeSet<PathBuf>) -> Result<()> {
+    if !removed.is_empty() {
+        let names: Vec<String> = removed
+            .iter()
+            .map(|p| format!("/{}", p.display()))
+            .collect();
+        log(&format!(
+            "unpacked {} programs without their setuid and setgid bits: {}",
+            names.len(),
+            names.join(", ")
+        ));
+    }
+    for kept in SETID_KEPT {
+        let path = Path::new("/").join(kept);
+        match fs::metadata(&path) {
+            Ok(meta) if meta.permissions().mode() & 0o6000 != 0 => {}
+            Ok(_) => log(&format!(
+                "warning: {} has neither a setuid nor a setgid bit",
+                path.display()
+            )),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                log(&format!("warning: this build has no {}", path.display()));
+            }
+            Err(error) => return Err(Error::new(format!("{}: {error}", path.display()))),
+        }
+    }
+    Ok(())
+}
+
+/// Our own paths kept under the appdata volume beside Ubiquiti's, each with
+/// the name its folder takes there: the systemd journal.
+const OWN_PERSISTENT: [(&str, &str); 1] = [("var_log_journal", "/var/log/journal")];
+
+fn add_own_paths(persistent: &mut Vec<(String, PathBuf)>) -> Result<()> {
+    for (key, path) in OWN_PERSISTENT {
+        let path = Path::new(path);
+        if persistent.iter().any(|(_, p)| p == path) {
+            continue;
+        }
+        if persistent.iter().any(|(k, _)| k == key) {
+            return Err(Error::new(format!(
+                "mounts.json uses the folder name {key}, which this image keeps for {}",
+                path.display()
+            )));
+        }
+        persistent.push((key.to_string(), path.to_path_buf()));
+    }
+    Ok(())
+}
+
+/// This install's machine ID, made from its UOS_UUID in the shape systemd
+/// gives a random one. journald names its folder after the machine ID and
+/// each of Ubiquiti's builds carries a different fixed one, so this keeps
+/// one journal folder across updates.
+fn machine_id(uos_uuid: &str) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(b"docker-unifios machine-id\0");
+    hasher.update(uos_uuid.as_bytes());
+    let digest = hasher.finalize();
+    let mut bytes = [0u8; 16];
+    bytes.copy_from_slice(&digest[..16]);
+    bytes[6] = (bytes[6] & 0x0f) | 0x40;
+    bytes[8] = (bytes[8] & 0x3f) | 0x80;
+    data_encoding::HEXLOWER.encode(&bytes)
+}
+
+/// Writes `text` to `path` unless it already holds it, following a symlink;
+/// returns whether it wrote.
+fn write_if_changed(path: &Path, text: &str) -> Result<bool> {
+    match fs::read_to_string(path) {
+        Ok(current) if current == text => return Ok(false),
+        Ok(_) => {}
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(error) => return Err(Error::new(format!("{}: {error}", path.display()))),
+    }
+    fs::write(path, text).context(|| format!("write {}", path.display()))?;
+    Ok(true)
+}
+
+/// Puts the machine ID where systemd reads it, /etc/machine-id, and where
+/// D-Bus reads it when the image has its own copy.
+fn set_machine_id(id: &str) -> Result<()> {
+    let line = format!("{id}\n");
+    let etc = Path::new("/etc/machine-id");
+    let mut changed = write_if_changed(etc, &line)?;
+    fs::set_permissions(etc, fs::Permissions::from_mode(0o444))
+        .context(|| format!("chmod {}", etc.display()))?;
+    let dbus = Path::new("/var/lib/dbus/machine-id");
+    match fs::symlink_metadata(dbus) {
+        Ok(meta) if meta.file_type().is_symlink() => {}
+        Ok(_) => changed |= write_if_changed(dbus, &line)?,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(error) => return Err(Error::new(format!("{}: {error}", dbus.display()))),
+    }
+    if changed {
+        log("set the machine ID made from this install's UOS_UUID");
+    }
+    Ok(())
+}
+
 fn install(
     build: &Build,
     appdata: &Path,
@@ -330,13 +439,16 @@ fn install(
     remove_any(&work)?;
     log("checking and unpacking the image inside the installer");
     let image = oci::extract(archive.reader(archive.entry("image.tar")?)?, &work)?;
-    let persistent = layout::persistent_paths(&mounts_json)?;
+    let mut persistent = layout::persistent_paths(&mounts_json)?;
+    add_own_paths(&mut persistent)?;
     let rules = Rules {
         skip: skip_list(mounts, &persistent)?,
         persistent: layout::prepare(appdata, mounts, &persistent)?,
+        keep_setid: SETID_KEPT.iter().map(PathBuf::from).collect(),
     };
     let counts = unpack::apply(&image.layers, Path::new("/"), &rules)?;
     remove_any(&work)?;
+    report_setid(&counts.setid_removed)?;
     apply_overlay(Path::new(OVERLAY_DIR), Path::new("/"))?;
     mask_units()?;
     fs::create_dir_all(STATE_DIR).context(|| format!("create {STATE_DIR}"))?;
@@ -416,6 +528,9 @@ pub fn run() -> Result<Infallible> {
         ));
     }
 
+    let uuid = uos_uuid()?;
+    set_machine_id(&machine_id(&uuid))?;
+
     let platform = catalog::platform()?;
     let mut env: BTreeMap<OsString, OsString> = std::env::vars_os().collect();
     for (name, value) in [
@@ -424,7 +539,7 @@ pub fn run() -> Result<Infallible> {
         ("PRODUCT_NAME", "UniFi OS Server".to_string()),
         ("FIRMWARE_PLATFORM", platform.to_string()),
         ("APP_VERSION", format!("v{}", installed.version)),
-        ("UOS_UUID", uos_uuid()?),
+        ("UOS_UUID", uuid),
     ] {
         env.insert(name.into(), value.into());
     }
@@ -463,6 +578,38 @@ mod tests {
         assert_eq!(id.as_bytes()[14], b'5');
         assert!(matches!(id.as_bytes()[19], b'8' | b'9' | b'a' | b'b'));
         assert_eq!(uuid_v5(b"name"), id);
+    }
+
+    #[test]
+    fn makes_a_stable_machine_id_shaped_like_systemds() {
+        let uuid = "0f5b0c4e-3a4b-5c6d-8e9f-0123456789ab";
+        let id = machine_id(uuid);
+        assert_eq!(id.len(), 32);
+        assert!(
+            id.bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        );
+        assert_eq!(id.as_bytes()[12], b'4');
+        assert!(matches!(id.as_bytes()[16], b'8' | b'9' | b'a' | b'b'));
+        assert_eq!(machine_id(uuid), id);
+        assert_ne!(machine_id("1f5b0c4e-3a4b-5c6d-8e9f-0123456789ab"), id);
+    }
+
+    #[test]
+    fn adds_the_journal_beside_ubiquitis_paths_once() {
+        let mut paths = vec![("data".to_string(), PathBuf::from("/data"))];
+        add_own_paths(&mut paths).unwrap();
+        assert_eq!(
+            paths.last(),
+            Some(&(
+                "var_log_journal".to_string(),
+                PathBuf::from("/var/log/journal")
+            ))
+        );
+        add_own_paths(&mut paths).unwrap();
+        assert_eq!(paths.len(), 2);
+        let mut taken = vec![("var_log_journal".to_string(), PathBuf::from("/elsewhere"))];
+        assert!(add_own_paths(&mut taken).is_err());
     }
 
     #[test]

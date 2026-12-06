@@ -2,14 +2,18 @@
 # First-boot test of the docker-unifios image: build the image, start it
 # with NET_ADMIN, NET_RAW and appdata at /unifios, its cgroup tree as
 # CGROUP_MODE below sets up, wait for the unpack and for systemd, then check
-# systemd's bounding set, that Debian's daily apt timers are masked, UniFi
+# systemd's bounding set, that Debian's daily apt timers are masked, that
+# only sudo and D-Bus's helper keep setuid or setgid bits while UniFi
+# Network's account can still use sudo, the install's machine ID, UniFi
 # OS's health and its listening sockets, a restart that must not unpack
-# again, a recreate that must reuse the cached installer, a marker naming
-# another build that must clean the root, a tampered cached installer that
-# must be refused and fetched again, and a recreate with UOS_VERSION 6.0.21.
-# Prints PASS, FAIL and INFO lines; the container, the image and the work
-# folder are removed on every exit path. A wait that passes its bound is a
-# FAIL: 1800 s for the first unpack, 900 s for systemd.
+# again, a recreate that must reuse the cached installer and keep the
+# machine ID and the journal's earlier boots, a marker naming another build
+# that must clean the root, a tampered cached installer that must be
+# refused and fetched again, and a recreate with UOS_VERSION 6.0.21 that
+# must keep the machine ID. Prints PASS, FAIL and INFO lines; the
+# container, the image and the work folder are removed on every exit path.
+# A wait that passes its bound is a FAIL: 1800 s for an unpack, 900 s for
+# systemd.
 #
 # usage: sh first-boot.sh SOURCE.tar.gz [UOS_VERSION]
 # ENGINE is podman (default) or docker; WORK_BASE is the folder the work
@@ -58,6 +62,25 @@ wait_log() {
     return 1
 }
 
+# wait_systemd SECONDS: waits for systemd to reach running or degraded,
+# leaving its last answer in $state and the seconds waited in $waited.
+wait_systemd() {
+    state=""
+    waited=0
+    while [ "$waited" -lt "$1" ]; do
+        state=$("$ENGINE" exec "$NAME" systemctl is-system-running 2>/dev/null)
+        case $state in running | degraded) return 0 ;; esac
+        sleep 10
+        waited=$((waited + 10))
+    done
+    return 1
+}
+
+# machine_id: prints the container's /etc/machine-id.
+machine_id() {
+    "$ENGINE" exec "$NAME" cat /etc/machine-id 2>/dev/null
+}
+
 start() {
     case ${CGROUP_MODE:-podman} in
         podman) set -- --systemd=always ;;
@@ -87,18 +110,11 @@ else
 fi
 "$ENGINE" logs "$NAME" 2>&1 | grep -E '^unifios:' | grep -v 'downloaded ' | sed 's/^/INFO /'
 
-state=""
-waited=0
-while [ "$waited" -lt 900 ]; do
-    state=$("$ENGINE" exec "$NAME" systemctl is-system-running 2>/dev/null)
-    case $state in running | degraded) break ;; esac
-    sleep 10
-    waited=$((waited + 10))
-done
-case $state in
-    running | degraded) result PASS "systemd reaches a final state" "$state after about $waited s" ;;
-    *) result FAIL "systemd reaches a final state" "'$state' after $waited s" ;;
-esac
+if wait_systemd 900; then
+    result PASS "systemd reaches a final state" "$state after about $waited s"
+else
+    result FAIL "systemd reaches a final state" "'$state' after $waited s"
+fi
 echo "INFO failed units: $("$ENGINE" exec "$NAME" systemctl --failed --no-legend --plain 2>/dev/null | awk '{print $1}' | tr '\n' ' ')"
 # An awk program run inside the container; its $2 is awk's field.
 # shellcheck disable=SC2016
@@ -113,6 +129,23 @@ case $masked in
     "masked masked ") result PASS "Debian's daily apt timers are masked" "$masked" ;;
     *) result FAIL "Debian's daily apt timers are masked" "${masked:-no answer}" ;;
 esac
+setid=$("$ENGINE" exec "$NAME" find / -xdev -type f -perm /6000 2>/dev/null | sort | tr '\n' ' ')
+case $setid in
+    "/usr/bin/sudo /usr/lib/dbus-1.0/dbus-daemon-launch-helper ")
+        result PASS "only sudo and D-Bus's helper keep setuid or setgid bits" "$setid" ;;
+    *) result FAIL "only sudo and D-Bus's helper keep setuid or setgid bits" "${setid:-no answer}" ;;
+esac
+if "$ENGINE" exec "$NAME" runuser -u unifi -- sudo -n /usr/bin/test -d / >/dev/null 2>&1; then
+    result PASS "UniFi Network's account still runs its sudo rules" "sudo -n /usr/bin/test as unifi"
+else
+    result FAIL "UniFi Network's account still runs its sudo rules" "sudo -n /usr/bin/test as unifi was refused"
+fi
+first_id=$(machine_id)
+if printf '%s\n' "$first_id" | grep -q -E '^[0-9a-f]{32}$'; then
+    result PASS "the install has a machine ID" "$first_id"
+else
+    result FAIL "the install has a machine ID" "'$first_id'"
+fi
 ping=""
 waited=0
 while [ "$waited" -lt 600 ]; do
@@ -138,6 +171,19 @@ if wait_log 'starting UniFi OS Server' 1800 && "$ENGINE" logs "$NAME" 2>&1 | gre
     result PASS "a recreated container reuses the cached installer" "$("$ENGINE" logs "$NAME" 2>&1 | grep -E 'unpacked:' | tail -n 1)"
 else
     result FAIL "a recreated container reuses the cached installer" "$("$ENGINE" logs "$NAME" 2>&1 | grep -E '^unifios:' | tail -n 3 | tr '\n' ' ')"
+fi
+wait_systemd 900 || result FAIL "systemd reaches a final state after a recreate" "'$state' after $waited s"
+boots=$("$ENGINE" exec "$NAME" journalctl --list-boots --no-pager 2>/dev/null | grep -c -E '[0-9a-f]{32}')
+boots=${boots:-0}
+if [ "$boots" -ge 3 ]; then
+    result PASS "the journal in appdata keeps the boots before a recreate" "$boots boots listed"
+else
+    result FAIL "the journal in appdata keeps the boots before a recreate" "$boots boots listed, 3 expected"
+fi
+if [ -n "$first_id" ] && [ "$(machine_id)" = "$first_id" ]; then
+    result PASS "a recreate keeps the machine ID" "$first_id"
+else
+    result FAIL "a recreate keeps the machine ID" "'$(machine_id)' after '$first_id'"
 fi
 # as_owner COMMAND: runs a host command on files the container's root owns,
 # which under rootless podman belong to a mapped user.
@@ -170,6 +216,12 @@ if wait_log 'starting UniFi OS Server 6.0.21' 1800; then
     result PASS "a recreate with UOS_VERSION 6.0.21 installs 6.0.21" "$("$ENGINE" logs "$NAME" 2>&1 | grep -E 'unpacked:' | tail -n 1)"
 else
     result FAIL "a recreate with UOS_VERSION 6.0.21 installs 6.0.21" "$("$ENGINE" logs "$NAME" 2>&1 | grep -E '^unifios:' | tail -n 3 | tr '\n' ' ')"
+fi
+wait_systemd 900 || result FAIL "systemd reaches a final state after the version change" "'$state' after $waited s"
+if [ -n "$first_id" ] && [ "$(machine_id)" = "$first_id" ]; then
+    result PASS "a version change keeps the machine ID" "$first_id"
+else
+    result FAIL "a version change keeps the machine ID" "'$(machine_id)' after '$first_id'"
 fi
 
 echo "RESULT $FAILED failed"

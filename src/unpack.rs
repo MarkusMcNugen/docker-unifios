@@ -1,12 +1,14 @@
 //! Applies image layers onto the container's root the way Docker's overlay
 //! storage shows them: layer by layer, each layer's whiteouts first removing
 //! what the layers below it left, then its entries replacing what is there.
-//! Owners are numeric, modes keep their setuid and setgid bits, extended
-//! attributes such as file capabilities are set after the owner (which would
-//! clear them), and directory times are set once the layer is complete.
-//! Paths Docker manages, our own files, and persistent storage that already
-//! holds data are never written.
+//! Owners are numeric; regular files keep setuid and setgid bits only where
+//! the rules name them, and every other mode is written as the layer gives
+//! it. Extended attributes such as file capabilities are set after the
+//! owner (which would clear them), and directory times are set once the
+//! layer is complete. Paths Docker manages, our own files, and persistent
+//! storage that already holds data are never written.
 
+use std::collections::BTreeSet;
 use std::ffi::OsStr;
 use std::fs::{self, File, OpenOptions, Permissions};
 use std::io::{self, BufReader, Read};
@@ -28,6 +30,9 @@ pub struct Rules {
     /// Ubiquiti's persistent paths, each with whether the image's content
     /// may be written into it, which it may only while it was empty.
     pub persistent: Vec<(PathBuf, bool)>,
+    /// Regular files that keep their setuid and setgid bits; every other
+    /// regular file is written without them.
+    pub keep_setid: Vec<PathBuf>,
 }
 
 #[derive(Debug, Default)]
@@ -35,7 +40,12 @@ pub struct Counts {
     pub written: u64,
     pub whiteouts: u64,
     pub skipped: u64,
+    /// Regular files written without the setuid or setgid bits the layer
+    /// gave them.
+    pub setid_removed: BTreeSet<PathBuf>,
 }
+
+const SETID: u32 = 0o6000;
 
 enum Decision {
     Write,
@@ -320,7 +330,7 @@ fn entries(layer: &Layer, root: &Path, rules: &Rules, counts: &mut Counts) -> Re
             }
             Decision::Write => {}
         }
-        let meta = meta_of(&mut entry, &rel)?;
+        let mut meta = meta_of(&mut entry, &rel)?;
         match kind {
             EntryType::Directory => {
                 make_dir(&target)?;
@@ -342,6 +352,10 @@ fn entries(layer: &Layer, root: &Path, rules: &Rules, counts: &mut Counts) -> Re
                 io::copy(&mut entry, &mut file)
                     .context(|| format!("write {}", target.display()))?;
                 drop(file);
+                if meta.mode & SETID != 0 && !rules.keep_setid.contains(&rel) {
+                    meta.mode &= !SETID;
+                    counts.setid_removed.insert(rel.clone());
+                }
                 finish(&target, &meta)?;
             }
             EntryType::Symlink => {
@@ -446,6 +460,7 @@ mod tests {
                 (PathBuf::from("data"), false),
                 (PathBuf::from("persistent"), true),
             ],
+            keep_setid: Vec::new(),
         };
         assert!(!rules.may_change(Path::new("etc/hosts")));
         assert!(!rules.may_change(Path::new("proc/1")));
@@ -456,5 +471,62 @@ mod tests {
             rules.decide(Path::new("data")),
             Decision::PersistentRoot { seed: false }
         ));
+    }
+
+    #[test]
+    fn keeps_setuid_and_setgid_only_on_the_files_the_rules_name() {
+        use std::os::unix::fs::MetadataExt;
+
+        let base = std::env::temp_dir().join(format!("unifios-unpack-{}", std::process::id()));
+        remove_any(&base).unwrap();
+        let root = base.join("root");
+        fs::create_dir_all(&root).unwrap();
+        let owner = fs::metadata(&base).unwrap();
+        let layer_path = base.join("layer.tar");
+        let mut builder = tar::Builder::new(File::create(&layer_path).unwrap());
+        for (path, kind, mode) in [
+            ("usr/bin", EntryType::Directory, 0o755),
+            ("var/log/journal", EntryType::Directory, 0o2755),
+            ("usr/bin/sudo", EntryType::Regular, 0o4755),
+            ("usr/bin/passwd", EntryType::Regular, 0o4755),
+            ("usr/bin/crontab", EntryType::Regular, 0o2755),
+            ("usr/bin/plain", EntryType::Regular, 0o755),
+        ] {
+            let data: &[u8] = if kind.is_dir() { b"" } else { b"x\n" };
+            let mut header = tar::Header::new_gnu();
+            header.set_path(path).unwrap();
+            header.set_entry_type(kind);
+            header.set_mode(mode);
+            header.set_uid(u64::from(owner.uid()));
+            header.set_gid(u64::from(owner.gid()));
+            header.set_mtime(0);
+            header.set_size(data.len() as u64);
+            header.set_cksum();
+            builder.append(&header, data).unwrap();
+        }
+        builder.into_inner().unwrap();
+        let rules = Rules {
+            keep_setid: vec![PathBuf::from("usr/bin/sudo")],
+            ..Rules::default()
+        };
+        let layer = Layer {
+            digest: "sha256:test".into(),
+            path: layer_path,
+        };
+        let counts = apply(&[layer], &root, &rules).unwrap();
+        let mode = |p: &str| fs::metadata(root.join(p)).unwrap().permissions().mode() & 0o7777;
+        assert_eq!(mode("usr/bin/sudo"), 0o4755);
+        assert_eq!(mode("usr/bin/passwd"), 0o755);
+        assert_eq!(mode("usr/bin/crontab"), 0o755);
+        assert_eq!(mode("usr/bin/plain"), 0o755);
+        assert_eq!(mode("var/log/journal"), 0o2755);
+        assert_eq!(
+            counts.setid_removed.into_iter().collect::<Vec<_>>(),
+            [
+                PathBuf::from("usr/bin/crontab"),
+                PathBuf::from("usr/bin/passwd")
+            ]
+        );
+        remove_any(&base).unwrap();
     }
 }
