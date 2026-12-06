@@ -287,6 +287,23 @@ fn set_system_ip(major: u32, address: &str) -> Result<()> {
     chown(&file, Some(uid), Some(gid)).context(|| format!("chown {}", file.display()))
 }
 
+/// Debian's daily apt timers, which would change packages behind the tested
+/// Debian snapshot's back; masked as systemctl mask does, with a link to
+/// /dev/null in /etc/systemd/system.
+const MASKED_UNITS: [&str; 2] = ["apt-daily.timer", "apt-daily-upgrade.timer"];
+
+fn mask_units() -> Result<()> {
+    let dir = Path::new("/etc/systemd/system");
+    fs::create_dir_all(dir).context(|| format!("create {}", dir.display()))?;
+    for unit in MASKED_UNITS {
+        let path = dir.join(unit);
+        remove_any(&path)?;
+        symlink("/dev/null", &path).context(|| format!("mask {unit}"))?;
+    }
+    log(&format!("masked {}", MASKED_UNITS.join(", ")));
+    Ok(())
+}
+
 fn install(
     build: &Build,
     appdata: &Path,
@@ -321,6 +338,7 @@ fn install(
     let counts = unpack::apply(&image.layers, Path::new("/"), &rules)?;
     remove_any(&work)?;
     apply_overlay(Path::new(OVERLAY_DIR), Path::new("/"))?;
+    mask_units()?;
     fs::create_dir_all(STATE_DIR).context(|| format!("create {STATE_DIR}"))?;
     fs::write(Path::new(STATE_DIR).join("portmap.json"), &portmap)
         .context(|| "keep portmap.json".to_string())?;
