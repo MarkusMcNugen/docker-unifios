@@ -1,0 +1,41 @@
+---
+title: Security Model
+weight: 2
+---
+
+What the image checks, what runs with which privileges, and what it leaves to UniFi OS.
+
+## The image
+
+The image is `FROM scratch` with two empty folders and the bootstrapper in it, a statically linked Rust program. It carries no shell, no package manager and none of Ubiquiti's files. Its HTTPS client, rustls, trusts Mozilla's root certificates, compiled into the program.
+
+## What is checked before UniFi OS runs
+
+- Installers come over HTTPS only, from Ubiquiti's download servers only: `fw-download.ubnt.com`, `fw-download.ui.com` and `dl.ui.com`. An address on any other host, or with a port or credentials in it, is refused.
+- The installer's size and SHA-256 must match the catalog's. The catalog's hashes are fixed in the image, so a file changed on Ubiquiti's server after the catalog was made is refused. An address the catalog does not list is checked against the hash Ubiquiti serves beside it, which proves the download is the file the server holds.
+- A download that does not match is discarded, and so is a cached installer that no longer matches.
+- Every ZIP entry's CRC and every image layer's SHA-256 digest are checked before the layers are written to the root.
+- No build below 5.0.8 is offered. 5.0.8 is the first fixed against CVE-2026-34908, CVE-2026-34909 and CVE-2026-34910, the login bypass to remote command execution in Ubiquiti's Security Advisory Bulletin 064. An installer address naming an older build installs it with a warning.
+
+## Privileges
+
+- SYS_ADMIN is used once, to make the cgroup tree writable for systemd, then leaves every capability set, the bounding set included. UniFi OS's processes cannot regain it.
+- The other capabilities the quick start adds, NET_ADMIN and NET_RAW, stay with UniFi OS. NET_ADMIN is also what lets the bootstrapper write the firewall.
+- Setuid and setgid bits stay on two programs: sudo, which UniFi OS's services run their helpers through, and D-Bus's activation helper. Every other program in Ubiquiti's image is unpacked without them, and the log names each one.
+- Debian's daily apt timers are masked, so the packages in the container stay the installer's.
+
+## The firewall
+
+The table is written before UniFi OS starts, in the container's own network namespace, so a service UniFi OS listens with is closed from outside unless the installer publishes its port. [Ports](../../reference/ports/) lists what is open, and the rules in order. In a namespace that shows the host's network devices or other programs' sockets, such as host networking's, no rules are written, so the host's own firewall is never touched.
+
+## Identity
+
+Ubiquiti's image carries one fixed machine ID, the same for every install of a build. Each install here gets its own, made from its UUID, so no two installs share one.
+
+## Downgrades
+
+An older UniFi OS may not read databases a newer one has written to. A build older than the one that last ran on the data is refused unless `UNIFIOS_ALLOW_DOWNGRADE=true` ([How To Choose A Version](../../how-to/choose-a-version/#go-back-to-an-older-build)).
+
+## What is left to UniFi OS
+
+UniFi OS's accounts and sign-in, its web interface's certificate and its own settings are made in its web interface. Apart from `system_ip`, which `UOS_SYSTEM_IP` sets, the image changes none of them.

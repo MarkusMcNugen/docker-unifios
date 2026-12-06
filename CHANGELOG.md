@@ -8,3 +8,4 @@
 - systemd runs without SYS_ADMIN; setuid bits stay only on sudo and D-Bus's helper; Debian's daily apt timers are masked.
 - One appdata folder for UniFi OS's data and the installer cache; a machine ID of its own for each install.
 - An older build is refused over data a newer one has run on, unless `UNIFIOS_ALLOW_DOWNGRADE` is true.
+- A wiki of how-to, explanation and reference pages, in `wiki/`.

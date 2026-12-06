@@ -67,7 +67,7 @@ Ubiquiti ships UniFi OS Server as an installer that runs the system under Podman
 
 ## Ports
 
-The firewall opens these, as Ubiquiti's installer lists them, and drops everything else that arrives.
+The firewall opens these and drops everything else that arrives. tcp 80 and 443 and udp 10001 and 10002 are the image's own; the rest are the ports Ubiquiti's installer lists.
 
 | Port | Use |
 |---|---|
@@ -75,6 +75,7 @@ The firewall opens these, as Ubiquiti's installer lists them, and drops everythi
 | tcp 8080 | device inform |
 | udp 3478 | STUN |
 | udp 10001 | device discovery |
+| udp 10002 | the image's discovery relay, which passes each datagram on to udp 10001 inside the container |
 | udp 10003 | UniFi OS |
 | udp 5514 | remote syslog from devices |
 | tcp 6789 | speed test |
@@ -104,6 +105,7 @@ On Docker's bridge, publish the ports your devices and features use. On a macvla
 | `tools/zen3/` | the build test and the first-boot test |
 | `tools/security/` | the static checks and the judge of scanners' findings against `accepted.tsv` |
 | `tools/build/` | the rustc wrapper that lets the build stage load libclang |
+| `wiki/` | the wiki: how-to, explanation and reference pages for Hugo with the Hextra theme |
 
 ## Building and testing
 

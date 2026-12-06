@@ -1,0 +1,22 @@
+---
+title: Environment Variables
+weight: 1
+---
+
+Every variable the container reads. All are optional. An empty value counts as unset, and spaces around a value are dropped. A value the image does not accept stops the container with a message naming the variable.
+
+| Variable | Default | Accepted values | Effect |
+|---|---|---|---|
+| `UOS_VERSION` | `latest` | `latest`, `stable`, or a version the catalog lists, such as `5.1.42` | The UniFi OS Server build to install ([How To Choose A Version](../../how-to/choose-a-version/)). `latest` is the newest build, release candidates included, and `stable` the newest official one. A version below 5.0.8 is refused |
+| `UOS_SYSTEM_IP` | empty | a host name or an address: letters, digits, `.`, `-` and `:` | The address UniFi Network tells devices to inform at, written at each start as `system_ip` in its `system.properties`. On Docker's bridge it is the host's address, since devices cannot reach the container's own |
+| `UNIFIOS_ALLOW_8443` | `false` | `true`, `false` | `true` opens tcp 8443, UniFi Network's own web port, in the firewall ([Ports](../ports/)) |
+| `UNIFIOS_FIREWALL` | `true` | `true`, `false` | `false` starts UniFi OS without writing the firewall |
+| `UNIFIOS_ALLOW_DOWNGRADE` | `false` | `true`, `false` | `true` installs a build older than the one that last ran on the data, with a warning in the log ([How To Choose A Version](../../how-to/choose-a-version/#go-back-to-an-older-build)) |
+| `UOS_INSTALLER_URL` | empty | an `https://` address on `fw-download.ubnt.com`, `fw-download.ui.com` or `dl.ui.com`, with no port and no credentials | Installs that installer instead of a build from the catalog. Its version is `UOS_VERSION` when that is set, or else the version in the installer's file name |
+| `UOS_INSTALLER_SHA256` | empty: the hash Ubiquiti serves at the installer's address followed by `.sha256sum` | 64 hexadecimal digits | The SHA-256 the installer `UOS_INSTALLER_URL` names must match |
+| `UOS_INSTALLER_SIZE` | empty: the size is not checked | a whole number of bytes | The size the installer `UOS_INSTALLER_URL` names must have |
+| `UOS_UUID` | empty: a new one at the first start | a version 5 UUID | The install's identity in UniFi OS, from which its machine ID is also made. Once UniFi OS has saved one in `/data/uos_uuid`, the saved one is used and this variable is ignored |
+
+`true` and `false` may be written in any case.
+
+UniFi OS's own settings, its accounts, sites, devices and applications, are made in its web interface and kept in the appdata volume ([The Appdata Volume](../appdata-volume/)).

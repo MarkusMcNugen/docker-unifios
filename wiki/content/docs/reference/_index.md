@@ -1,0 +1,8 @@
+---
+title: Reference
+weight: 4
+---
+
+- [Environment Variables](environment-variables/) - every variable, its default and what it accepts.
+- [The Appdata Volume](appdata-volume/) - the folders UniFi OS keeps its data in, the installer cache and the image's own records.
+- [Ports](ports/) - what the firewall lets in, what it keeps closed, and its rules.
