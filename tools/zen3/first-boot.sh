@@ -97,6 +97,8 @@ case $state in
     *) result FAIL "systemd reaches a final state" "'$state' after $waited s" ;;
 esac
 echo "INFO failed units: $("$ENGINE" exec "$NAME" systemctl --failed --no-legend --plain 2>/dev/null | awk '{print $1}' | tr '\n' ' ')"
+# An awk program run inside the container; its $2 is awk's field.
+# shellcheck disable=SC2016
 capbnd=$("$ENGINE" exec "$NAME" awk '/^CapBnd/ {print $2}' /proc/1/status 2>/dev/null)
 if [ -n "$capbnd" ] && [ $(((0x$capbnd >> 21) & 1)) -eq 0 ]; then
     result PASS "systemd runs without SYS_ADMIN" "CapBnd $capbnd"
