@@ -5,15 +5,22 @@
 # unpack and for systemd, then check systemd's bounding set, that Debian's
 # daily apt timers are masked, that only sudo and D-Bus's helper keep
 # setuid or setgid bits while UniFi Network's account can still use sudo,
-# the install's machine ID, UniFi OS's health and its listening sockets,
-# that from another container every listening tcp port the firewall allows
-# answers and every other one is dropped, a restart that must not unpack
+# that the build's tested Debian updates are installed at their versions,
+# the install's machine ID, UniFi OS's health, that the UOS Server Manager
+# connects to UniFi Core and keeps its state, that the discovery relay runs,
+# the listening sockets, that from another container every listening tcp
+# port the firewall allows
+# answers and every other one is dropped, that UniFi OS sets up a local owner
+# through its own setup request, a restart asked for in UniFi OS that the
+# manager must carry out by ending the container and that must not unpack
 # again, a recreate that must reuse the cached installer and keep the
 # machine ID and the journal's earlier boots, a marker naming another build
-# that must clean the root, a tampered cached installer that must be
-# refused and fetched again, a recreate with the older UOS_VERSION 6.0.21
+# that must clean the root, a tampered cached installer and a tampered
+# cached Debian package that must be refused and fetched again, a recreate
+# with the older UOS_VERSION 6.0.21
 # that must be refused before anything changes, and one with
-# UNIFIOS_ALLOW_DOWNGRADE=true that must install it and keep the machine ID.
+# UNIFIOS_ALLOW_DOWNGRADE=true, with Debian's mirrors unreachable, that must
+# install it on Ubiquiti's packages and keep the machine ID.
 # Prints PASS, FAIL and INFO lines; the container, the test network, the
 # image and the work folder are removed on every exit path.
 # A wait that passes its bound is a FAIL: 1800 s for an unpack, 900 s for
@@ -27,7 +34,12 @@
 # where podman's systemd mode otherwise mounts a tmpfs; CGROUP_MODE docker
 # starts the container as the Unraid template does: Docker's private cgroup
 # namespace with SYS_ADMIN for the bootstrapper, and tmpfs for /run and
-# /tmp.
+# /tmp. SECURITY_REPORTS, when set, is a folder that receives trivy's JSON
+# reports of the image and of the assembled UniFi OS system, committed once
+# systemd is up, testssl.sh's of tcp 443 and 8444, ZAP's baseline scan of the
+# web interface and BishopFox's check for the login bypass fixed in 5.0.8,
+# which must find it patched; judge.py then holds every finding against
+# accepted.tsv. trivy's database is kept in WORK_BASE/unifios-trivy-cache.
 set -u
 TARBALL=${1:?usage: sh first-boot.sh SOURCE.tar.gz [UOS_VERSION]}
 VERSION=${2:-latest}
@@ -38,6 +50,14 @@ NAME=unifios-boot-$$
 TAG=localhost/unifios:boot-$$
 NET=unifios-net-$$
 PROBE=docker.io/library/alpine:3.24@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf
+TRIVY=docker.io/aquasec/trivy:0.76.2@sha256:8f6bb947dbc528902e11f2f5be52f7b519f6a39d5d148f41166f2040499768fb
+TESTSSL=docker.io/drwetter/testssl.sh:3.2@sha256:4d416222ad11e88e16c715e99ebb159a8f535e2f052dd722099e0a3955202e82
+ZAP=ghcr.io/zaproxy/zaproxy:2.17.1@sha256:d0fa70b1d435b883ed66ab97f8b50a5406dc75e9fbaeef80a8884293c8f9437c
+# BishopFox's read-only check for the login bypass Ubiquiti fixed in UniFi
+# OS Server 5.0.8, pinned by commit and hash.
+CVE_CHECK_URL=https://raw.githubusercontent.com/BishopFox/CVE-2026-34908-check/768d57f31d87ed3eadbb0c04ca592aef2c20e3eb/cve_2026_34908_check.py
+CVE_CHECK_SHA256=cf94a2fb6427d3d8cd725202623bcc1acc65daf70866c10d843485f4aa15cba4
+SYSTEM_TAG=localhost/unifios:system-$$
 FAILED=0
 
 case $ENGINE in podman | docker) ;; *) echo "ENGINE is podman or docker" >&2; exit 2 ;; esac
@@ -46,7 +66,7 @@ case $ENGINE in podman | docker) ;; *) echo "ENGINE is podman or docker" >&2; ex
 cleanup() {
     "$ENGINE" rm -f "$NAME" >/dev/null 2>&1
     "$ENGINE" network rm "$NET" >/dev/null 2>&1
-    "$ENGINE" rmi -f "$TAG" >/dev/null 2>&1
+    "$ENGINE" rmi -f "$TAG" "$SYSTEM_TAG" >/dev/null 2>&1
     [ "$ENGINE" = podman ] && podman unshare rm -rf "$WORK_BASE/unifios-boot-$$" 2>/dev/null
     rm -rf "$WORK_BASE/unifios-boot-$$" 2>/dev/null
     echo "cleanup done"
@@ -96,9 +116,19 @@ start() {
         docker) set -- --cgroupns=private --cap-add SYS_ADMIN --tmpfs /run:exec --tmpfs /run/lock --tmpfs /tmp:exec ;;
         *) echo "CGROUP_MODE is podman or docker" >&2; return 1 ;;
     esac
+    if [ -n "${BLOCK_DEBIAN:-}" ]; then
+        set -- "$@" --add-host deb.debian.org:127.0.0.1 --add-host snapshot.debian.org:127.0.0.1
+    fi
     "$ENGINE" run -d --name "$NAME" --hostname unifios-test --network "$NET" "$@" --cap-add NET_ADMIN --cap-add NET_RAW \
         -v "$WORK/appdata:/unifios" -e UOS_VERSION="$VERSION" \
         -e UNIFIOS_ALLOW_DOWNGRADE="${ALLOW_DOWNGRADE:-}" "$TAG" >/dev/null
+}
+
+# remove_container: stops the container as Docker and Unraid stop one,
+# giving systemd 120 s to close UniFi OS and its journal, then removes it.
+remove_container() {
+    "$ENGINE" stop -t 120 "$NAME" >/dev/null 2>&1
+    "$ENGINE" rm -f "$NAME" >/dev/null 2>&1
 }
 
 # probe ADDRESS PORT: whether a container on the test network opens tcp PORT.
@@ -157,6 +187,30 @@ if "$ENGINE" exec "$NAME" runuser -u unifi -- sudo -n /usr/bin/test -d / >/dev/n
 else
     result FAIL "UniFi Network's account still runs its sudo rules" "sudo -n /usr/bin/test as unifi was refused"
 fi
+started=$("$ENGINE" logs "$NAME" 2>&1 | sed -n 's/^unifios: starting UniFi OS Server \([0-9.]*\) with .*/\1/p' | tail -n 1)
+case $(uname -m) in aarch64) platform=linux-arm64 ;; *) platform=linux-x64 ;; esac
+expected=$(python3 -I -c 'import json, sys
+for build in json.load(open(sys.argv[1]))["builds"]:
+    if build["version"] == sys.argv[2] and build["platform"] == sys.argv[3]:
+        for update in build["updates"]:
+            print(update["package"], update["version"])' "$WORK/src/catalog/debian.json" "$started" "$platform")
+wrong=""
+count=0
+while read -r package version; do
+    [ -n "$package" ] || continue
+    count=$((count + 1))
+    # dpkg-query's format field, expanded by dpkg-query.
+    # shellcheck disable=SC2016
+    have=$("$ENGINE" exec "$NAME" dpkg-query -W -f '${Version}' "$package" 2>/dev/null)
+    [ "$have" = "$version" ] || wrong="$wrong $package=${have:-none},expected:$version"
+done <<EOF
+$expected
+EOF
+if [ -z "$wrong" ]; then
+    result PASS "the tested Debian updates are installed" "$count packages for $started"
+else
+    result FAIL "the tested Debian updates are installed" "$wrong"
+fi
 first_id=$(machine_id)
 if printf '%s\n' "$first_id" | grep -q -E '^[0-9a-f]{32}$'; then
     result PASS "the install has a machine ID" "$first_id"
@@ -176,6 +230,28 @@ case $ping in
     2??) result PASS "UniFi OS answers /api/ping" "HTTP $ping after about $waited s more" ;;
     *) result FAIL "UniFi OS answers /api/ping" "HTTP ${ping:-none}" ;;
 esac
+connected=0
+waited=0
+while [ "$waited" -lt 180 ]; do
+    connected=$("$ENGINE" exec "$NAME" journalctl -u unifios-manager --no-pager -q 2>/dev/null \
+        | grep -c "connected to UniFi Core's supervisor socket")
+    [ "${connected:-0}" -gt 0 ] && "$ENGINE" exec "$NAME" test -s /unifios/uos-systemState.json && break
+    sleep 10
+    waited=$((waited + 10))
+done
+if [ "${connected:-0}" -gt 0 ] && "$ENGINE" exec "$NAME" test -s /unifios/uos-systemState.json; then
+    result PASS "the UOS Server Manager connects and keeps UniFi OS's state" "after about $waited s more"
+else
+    result FAIL "the UOS Server Manager connects and keeps UniFi OS's state" \
+        "$("$ENGINE" exec "$NAME" journalctl -u unifios-manager --no-pager -q 2>&1 | tail -n 3 | tr '\n' ' ')"
+fi
+relay=$("$ENGINE" exec "$NAME" systemctl is-active unifios-discovery-relay 2>&1)
+if [ "$relay" = active ]; then
+    result PASS "the discovery relay runs" "unifios-discovery-relay.service is active"
+else
+    result FAIL "the discovery relay runs" \
+        "$relay; $("$ENGINE" exec "$NAME" journalctl -u unifios-discovery-relay --no-pager -q 2>&1 | tail -n 3 | tr '\n' ' ')"
+fi
 echo "INFO listening sockets:"
 "$ENGINE" exec "$NAME" ss -H -ltnup 2>/dev/null | awk '{print "INFO   " $1, $5}' | sort -u
 firewall=$("$ENGINE" logs "$NAME" 2>&1 | grep -E '^unifios: firewall: ' | tail -n 1)
@@ -202,11 +278,98 @@ if [ -n "$reached" ] && [ -n "$dropped" ] && [ -z "$wrong" ]; then
 else
     result FAIL "from another container, allowed ports answer and the rest are dropped" "answer:${reached:- none}; dropped:${dropped:- none}; wrong:${wrong:- none}"
 fi
+if [ -n "${SECURITY_REPORTS:-}" ]; then
+    mkdir -p "$SECURITY_REPORTS" "$WORK_BASE/unifios-trivy-cache"
+    "$ENGINE" save -o "$WORK/image.tar" "$TAG" >/dev/null 2>&1
+    "$ENGINE" commit "$NAME" "$SYSTEM_TAG" >/dev/null 2>&1
+    "$ENGINE" save -o "$WORK/system.tar" "$SYSTEM_TAG" >/dev/null 2>&1
+    for scanned in image system; do
+        if "$ENGINE" run --rm -v "$WORK:/work:ro" -v "$SECURITY_REPORTS:/out" \
+            -v "$WORK_BASE/unifios-trivy-cache:/root/.cache/trivy" "$TRIVY" image --quiet \
+            --input "/work/$scanned.tar" --scanners vuln,secret --format json \
+            --output "/out/trivy-$scanned.json" >"$WORK/trivy-$scanned.log" 2>&1; then
+            counts=$(python3 -I -c 'import collections, json, sys
+results = json.load(open(sys.argv[1])).get("Results") or []
+found = collections.Counter(v["Severity"] for r in results for v in r.get("Vulnerabilities") or [])
+secrets = sum(len(r.get("Secrets") or []) for r in results)
+print(" ".join(f"{k}={found[k]}" for k in ("CRITICAL", "HIGH", "MEDIUM", "LOW", "UNKNOWN")), f"secrets={secrets}")' \
+                "$SECURITY_REPORTS/trivy-$scanned.json" 2>&1)
+            result PASS "trivy scans the $scanned" "$counts; $SECURITY_REPORTS/trivy-$scanned.json"
+        else
+            result FAIL "trivy scans the $scanned" "$(tail -n 3 "$WORK/trivy-$scanned.log" | tr '\n' ' ')"
+        fi
+    done
+    chmod 0777 "$SECURITY_REPORTS"
+    for port in 443 8444; do
+        "$ENGINE" run --rm --network "$NET" -v "$SECURITY_REPORTS:/out" "$TESTSSL" --warnings batch --quiet \
+            --color 0 --jsonfile "/out/testssl-$port.json" "$address:$port" >"$SECURITY_REPORTS/testssl-$port.txt" 2>&1
+        if [ -s "$SECURITY_REPORTS/testssl-$port.json" ]; then
+            result PASS "testssl.sh reports on tcp $port" "$SECURITY_REPORTS/testssl-$port.json"
+        else
+            result FAIL "testssl.sh reports on tcp $port" "$(tail -n 3 "$SECURITY_REPORTS/testssl-$port.txt" | tr '\n' ' ')"
+        fi
+    done
+    "$ENGINE" run --rm --network "$NET" -v "$SECURITY_REPORTS:/zap/wrk:rw" "$ZAP" zap-baseline.py -I \
+        -t "https://$address/" -J zap-gui.json -r zap-gui.html >"$SECURITY_REPORTS/zap-gui.txt" 2>&1
+    if [ -s "$SECURITY_REPORTS/zap-gui.json" ]; then
+        result PASS "ZAP's baseline scan reports on the web interface" "$SECURITY_REPORTS/zap-gui.json"
+    else
+        result FAIL "ZAP's baseline scan reports on the web interface" "$(tail -n 3 "$SECURITY_REPORTS/zap-gui.txt" | tr '\n' ' ')"
+    fi
+    checker="$WORK/cve_2026_34908_check.py"
+    if curl -fsSL -o "$checker" "$CVE_CHECK_URL" \
+        && [ "$(sha256sum "$checker" | cut -d ' ' -f 1)" = "$CVE_CHECK_SHA256" ]; then
+        "$ENGINE" run --rm --network "$NET" -v "$checker:/check.py:ro" --entrypoint python3 "$ZAP" \
+            /check.py --json "https://$address" >"$SECURITY_REPORTS/cve-2026-34908.json" 2>"$WORK/cve-check.log"
+        verdict=$(python3 -I -c 'import json, sys
+print(" ".join(str(e.get("verdict") or e.get("error")) for e in json.load(open(sys.argv[1]))))' \
+            "$SECURITY_REPORTS/cve-2026-34908.json" 2>&1)
+        case $verdict in
+            PATCHED*) result PASS "BishopFox's CVE-2026-34908 check finds the web interface patched" "$verdict" ;;
+            *) result FAIL "BishopFox's CVE-2026-34908 check finds the web interface patched" "$verdict" ;;
+        esac
+    else
+        result FAIL "BishopFox's CVE-2026-34908 check is fetched as pinned" "$CVE_CHECK_URL"
+    fi
+    if python3 -I "$WORK/src/tools/security/judge.py" "$SECURITY_REPORTS" "$WORK/src/tools/security/accepted.tsv" \
+        trivy-image trivy-system testssl zap >"$SECURITY_REPORTS/judge.txt" 2>&1; then
+        result PASS "every finding is accepted with its reason" "$(tail -n 1 "$SECURITY_REPORTS/judge.txt")"
+    else
+        result FAIL "every finding is accepted with its reason" "$(tail -n 1 "$SECURITY_REPORTS/judge.txt"); $SECURITY_REPORTS/judge.txt"
+    fi
+fi
 
-"$ENGINE" restart -t 120 "$NAME" >/dev/null 2>&1
+# A local owner through UniFi OS's own setup request, signed in, then a
+# restart asked for in UniFi OS, which UniFi Core hands to the manager.
+owner_password="Aa1-$(openssl rand -hex 16)"
+setup=$("$ENGINE" exec "$NAME" curl -sk -m 300 -o /dev/null -w '%{http_code}' -H 'Content-Type: application/json' \
+    --data "{\"name\":\"unifios-test\",\"username\":\"tester\",\"password\":\"$owner_password\",\"timezone\":\"UTC\",\"updateFirmware\":false}" \
+    https://127.0.0.1/api/setup 2>&1)
+login=$("$ENGINE" exec "$NAME" curl -sk -m 60 -c /tmp/unifios-test.jar -D - -o /dev/null -H 'Content-Type: application/json' \
+    --data "{\"username\":\"tester\",\"password\":\"$owner_password\"}" https://127.0.0.1/api/auth/login 2>&1)
+csrf=$(printf '%s\n' "$login" | tr -d '\r' | sed -n 's/^[Xx]-[Cc][Ss][Rr][Ff]-[Tt][Oo][Kk][Ee][Nn]: *//p' | tail -n 1)
+if [ "$setup" = 200 ] && [ -n "$csrf" ]; then
+    result PASS "UniFi OS sets up a local owner, who signs in" "setup HTTP $setup"
+else
+    result FAIL "UniFi OS sets up a local owner, who signs in" "setup HTTP $setup; $(printf '%s\n' "$login" | head -n 1)"
+fi
+asked=$("$ENGINE" exec "$NAME" curl -sk -m 60 -b /tmp/unifios-test.jar -o /dev/null -w '%{http_code}' \
+    -H "X-CSRF-Token: $csrf" -H 'Content-Type: application/json' --data '{}' https://127.0.0.1/api/system/reboot 2>&1)
+waited=0
+while [ "$waited" -lt 180 ] && [ "$("$ENGINE" inspect -f '{{.State.Running}}' "$NAME" 2>/dev/null)" = true ]; do
+    sleep 5
+    waited=$((waited + 5))
+done
+if [ "$("$ENGINE" inspect -f '{{.State.Running}}' "$NAME" 2>/dev/null)" != true ]; then
+    result PASS "a restart from UniFi OS ends the container through the manager" "HTTP $asked, ended after about $waited s"
+    "$ENGINE" start "$NAME" >/dev/null 2>&1
+else
+    result FAIL "a restart from UniFi OS ends the container through the manager" "HTTP $asked, still running after $waited s"
+    "$ENGINE" restart -t 120 "$NAME" >/dev/null 2>&1
+fi
 if wait_log 'is already unpacked' 300; then result PASS "a restart does not unpack again" "marker kept"; else result FAIL "a restart does not unpack again" "no 'already unpacked' line"; fi
 
-"$ENGINE" rm -f "$NAME" >/dev/null 2>&1
+remove_container
 start || { result FAIL "recreated container starts" "$ENGINE run failed"; exit 1; }
 if wait_log 'starting UniFi OS Server' 1800 && "$ENGINE" logs "$NAME" 2>&1 | grep -q 'using the cached installer'; then
     result PASS "a recreated container reuses the cached installer" "$("$ENGINE" logs "$NAME" 2>&1 | grep -E 'unpacked:' | tail -n 1)"
@@ -220,6 +383,9 @@ if [ "$boots" -ge 3 ]; then
     result PASS "the persistent journal keeps the boots before a recreate" "$boots boots listed"
 else
     result FAIL "the persistent journal keeps the boots before a recreate" "$boots boots listed, 3 expected"
+    "$ENGINE" exec "$NAME" sh -c 'findmnt -n /var/log/journal; ls -la /var/log/journal; journalctl --disk-usage;
+        systemctl is-active systemd-journal-flush.service; journalctl --header -q 2>&1 | grep -E "^(File path|Machine ID|State)"' \
+        2>&1 | sed 's/^/INFO journal: /'
 fi
 if [ -n "$first_id" ] && [ "$(machine_id)" = "$first_id" ]; then
     result PASS "a recreate keeps the machine ID" "$first_id"
@@ -240,17 +406,29 @@ else
     result FAIL "a marker naming another build cleans the root and unpacks again" "$("$ENGINE" logs "$NAME" 2>&1 | grep -E '^unifios:' | tail -n 3 | tr '\n' ' ')"
 fi
 
-"$ENGINE" rm -f "$NAME" >/dev/null 2>&1
+remove_container
 cached=$(as_owner sh -c "ls $WORK/appdata/cache/installers/unifi-os-server-*" 2>/dev/null | head -n 1)
 as_owner sh -c "printf 'tampered' | dd of='$cached' bs=1 seek=4096 conv=notrunc 2>/dev/null"
+deb=$(as_owner sh -c "ls $WORK/appdata/cache/debian/*.deb" 2>/dev/null | head -n 1)
+deb_sha=$(as_owner sha256sum "$deb" 2>/dev/null | cut -d ' ' -f 1)
+[ -n "$deb" ] && as_owner sh -c "printf 'tampered' | dd of='$deb' bs=1 seek=100 conv=notrunc 2>/dev/null"
 start || { result FAIL "container starts after tampering" "$ENGINE run failed"; exit 1; }
 if wait_log 'starting UniFi OS Server' 1800 && "$ENGINE" logs "$NAME" 2>&1 | grep -q 'does not match; downloading it again'; then
     result PASS "a tampered cached installer is refused and downloaded again" "$("$ENGINE" logs "$NAME" 2>&1 | grep -E 'installer verified' | tail -n 1)"
 else
     result FAIL "a tampered cached installer is refused and downloaded again" "$("$ENGINE" logs "$NAME" 2>&1 | grep -E '^unifios:' | tail -n 3 | tr '\n' ' ')"
 fi
+if [ -z "$expected" ]; then
+    echo "INFO the build takes no tested Debian updates, so no cached package was tampered with"
+elif [ -n "$deb" ] && [ "$(as_owner sha256sum "$deb" 2>/dev/null | cut -d ' ' -f 1)" = "$deb_sha" ] \
+    && "$ENGINE" logs "$NAME" 2>&1 | grep -q 'installed [0-9]* tested Debian updates'; then
+    result PASS "a tampered cached Debian package is refused and fetched again" "$(basename "$deb")"
+else
+    result FAIL "a tampered cached Debian package is refused and fetched again" \
+        "${deb:-no package in cache/debian}; $("$ENGINE" logs "$NAME" 2>&1 | grep -E 'Debian updates' | tail -n 1)"
+fi
 
-"$ENGINE" rm -f "$NAME" >/dev/null 2>&1
+remove_container
 VERSION=6.0.21
 start || { result FAIL "container starts with an older version" "$ENGINE run failed"; exit 1; }
 waited=0
@@ -267,13 +445,21 @@ else
     result FAIL "an older build on newer data is refused before anything changes" "last-run '$last_run'; $("$ENGINE" logs "$NAME" 2>&1 | grep -E '^unifios:' | tail -n 3 | tr '\n' ' ')"
 fi
 
-"$ENGINE" rm -f "$NAME" >/dev/null 2>&1
+remove_container
 ALLOW_DOWNGRADE=true
+BLOCK_DEBIAN=true
 start || { result FAIL "container starts with an older version allowed" "$ENGINE run failed"; exit 1; }
 if wait_log 'starting UniFi OS Server 6.0.21' 1800; then
     result PASS "UNIFIOS_ALLOW_DOWNGRADE=true installs the older 6.0.21" "$("$ENGINE" logs "$NAME" 2>&1 | grep -E 'unpacked:' | tail -n 1)"
 else
     result FAIL "UNIFIOS_ALLOW_DOWNGRADE=true installs the older 6.0.21" "$("$ENGINE" logs "$NAME" 2>&1 | grep -E '^unifios:' | tail -n 3 | tr '\n' ' ')"
+fi
+if "$ENGINE" logs "$NAME" 2>&1 | grep -q 'warning: none of the [0-9]* tested Debian updates is installed'; then
+    result PASS "unreachable Debian mirrors leave Ubiquiti's packages and UniFi OS starts" \
+        "$("$ENGINE" logs "$NAME" 2>&1 | grep -oE 'none of the [0-9]+ tested Debian updates is installed, because [0-9]+ could not be had' | tail -n 1)"
+else
+    result FAIL "unreachable Debian mirrors leave Ubiquiti's packages and UniFi OS starts" \
+        "$("$ENGINE" logs "$NAME" 2>&1 | grep -E 'Debian updates' | tail -n 1)"
 fi
 wait_systemd 900 || result FAIL "systemd reaches a final state after the version change" "'$state' after $waited s"
 if [ -n "$first_id" ] && [ "$(machine_id)" = "$first_id" ]; then

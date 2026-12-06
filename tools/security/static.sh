@@ -2,10 +2,10 @@
 # Static checks of the docker-unifios source in SOURCE.tar.gz, each scanner
 # run from an image pinned by digest: hadolint on the Dockerfile, shellcheck
 # on every shell script, and semgrep's Rust, secrets and security-audit rules
-# on the whole tree. Each check prints `CHECK <name> ok` or
-# `CHECK <name> FAILED` with the scanner's own lines, and the closing
-# `RESULT rc=0` means every check passed. The work folder is removed on
-# every exit path.
+# on the whole tree, whose findings judge.py holds against accepted.tsv.
+# Each check prints `CHECK <name> ok` or `CHECK <name> FAILED` with the
+# scanner's own lines, and the closing `RESULT rc=0` means every check
+# passed. The work folder is removed on every exit path.
 #
 # usage: sh static.sh SOURCE.tar.gz
 # ENGINE is podman (default) or docker; WORK_BASE is the folder the work
@@ -60,7 +60,16 @@ EOF
 echo "INFO shell scripts: $*"
 check shellcheck "$ENGINE" run --rm -v "$WORK/src:/src:ro" -w /src "$SHELLCHECK" "$@"
 
-check semgrep "$ENGINE" run --rm -v "$WORK/src:/src:ro" -w /src "$SEMGREP" \
-    semgrep scan --metrics=off --error --config p/rust --config p/secrets --config p/security-audit /src
+mkdir -p "$WORK/reports"
+if "$ENGINE" run --rm -v "$WORK/src:/src:ro" -w /src "$SEMGREP" \
+    semgrep scan --metrics=off --json --config p/rust --config p/secrets --config p/security-audit /src \
+    >"$WORK/reports/semgrep.json" 2>"$WORK/semgrep-run.log"; then
+    check semgrep python3 -I "$WORK/src/tools/security/judge.py" "$WORK/reports" \
+        "$WORK/src/tools/security/accepted.tsv" semgrep
+else
+    echo "CHECK semgrep FAILED: semgrep did not finish"
+    sed 's/^/  /' "$WORK/semgrep-run.log"
+    failed=1
+fi
 
 echo "RESULT rc=$failed"

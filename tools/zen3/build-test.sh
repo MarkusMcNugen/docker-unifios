@@ -1,6 +1,7 @@
 #!/bin/sh
 # Builds and tests docker-unifios on the host it runs on: the crate-age
-# policy check against crates.io, then inside the pinned Rust Alpine image
+# policy check against crates.io and the unit tests of the Python scripts,
+# then inside the pinned Rust Alpine image
 # rustfmt's check, clippy with warnings as errors, the unit tests, and the
 # release build for the musl target as the Dockerfile builds it, which must
 # come out statically linked. Each step prints `STEP <name> ok` or
@@ -29,6 +30,13 @@ if python3 -u -I "$WORK/src/scripts/check-crate-age.py" "$WORK/src/Cargo.lock" >
     echo "STEP crate age ok: $(tail -n 1 "$WORK/crate-age.log")"
 else
     echo "STEP crate age FAILED: $(tr '\n' ' ' <"$WORK/crate-age.log" | cut -c1-600)"
+    failed=1
+fi
+if python3 -I -m unittest discover -s "$WORK/src/scripts" -p 'test_*.py' >"$WORK/python-tests.log" 2>&1; then
+    echo "STEP python tests ok: $(tail -n 3 "$WORK/python-tests.log" | tr '\n' ' ')"
+else
+    echo "STEP python tests FAILED"
+    cat "$WORK/python-tests.log"
     failed=1
 fi
 podman run --rm -v "$WORK/src:/src" -w /src "$IMAGE" sh -euc '
