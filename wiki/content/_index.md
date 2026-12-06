@@ -8,7 +8,7 @@ Ubiquiti's UniFi OS Server in one container. It downloads Ubiquiti's own install
 {{< cards >}}
   {{< card link="docs/how-to/" title="How-to" subtitle="One task per page: choosing a build, going back to an older one, building and testing." icon="cog" >}}
   {{< card link="docs/explanation/" title="Explanation" subtitle="What a start does, and what each security measure protects against." icon="book-open" >}}
-  {{< card link="docs/reference/" title="Reference" subtitle="Environment variables, the appdata volume, ports and the firewall's rules, log lines." icon="document-text" >}}
+  {{< card link="docs/reference/" title="Reference" subtitle="Environment variables, the appdata volume, ports and the firewall's rules, log lines, versions." icon="document-text" >}}
 {{< /cards >}}
 
 ## Quick links
@@ -36,3 +36,4 @@ Ubiquiti's UniFi OS Server in one container. It downloads Ubiquiti's own install
 - [The Appdata Volume](docs/reference/appdata-volume/) - the folders UniFi OS keeps its data in, the installer cache and the image's own records.
 - [Ports](docs/reference/ports/) - what the firewall lets in, what it keeps closed, and its rules.
 - [Log Messages](docs/reference/log-messages/) - the lines a start writes, in order, and what each means.
+- [Versions And The Catalog](docs/reference/versions-and-catalog/) - where builds come from, the floor, and what each catalog entry holds.
