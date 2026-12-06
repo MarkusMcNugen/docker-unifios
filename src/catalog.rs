@@ -199,9 +199,12 @@ pub fn choose(
     if let Some(build) = found {
         return Ok(build.clone());
     }
-    let wanted = match version {
-        Some(name) => name,
-        None => "latest",
+    let wanted = if let Some(exact) = exact {
+        format!("UniFi OS Server {exact}")
+    } else if version == Some("stable") {
+        "official UniFi OS Server".to_string()
+    } else {
+        "UniFi OS Server".to_string()
     };
     let known: Vec<&str> = catalog
         .builds
@@ -210,7 +213,7 @@ pub fn choose(
         .map(|b| b.version.as_str())
         .collect();
     Err(Error::new(format!(
-        "no UniFi OS Server {wanted} for {platform} is known; known: {}; or give UOS_INSTALLER_URL",
+        "no {wanted} for {platform} is known; known: {}; or give UOS_INSTALLER_URL",
         known.join(", ")
     )))
 }
