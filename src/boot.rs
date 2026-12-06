@@ -371,6 +371,13 @@ pub fn run() -> Result<Infallible> {
             Error::new("the installer's file name holds no version; give UOS_VERSION beside UOS_INSTALLER_URL")
         })?;
     }
+    if build.channel == "given by address"
+        && let Some(reason) = catalog::below_floor(&build.version)?
+    {
+        log(&format!(
+            "warning: {reason}; installing it because UOS_INSTALLER_URL names it"
+        ));
+    }
 
     let marker = read_marker()?;
     let installed = match marker {

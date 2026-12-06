@@ -1,0 +1,168 @@
+#!/usr/bin/env python3
+"""Writes catalog/uos.json from Ubiquiti's own release posts.
+
+Usage: python3 scripts/uos-releases.py [catalog/uos.json]
+
+Reads the GraphQL API behind community.ui.com, the one its pages use, with
+the query and fragment text taken from the site's current script bundle.
+Every post titled "UniFi OS Server" becomes catalog entries for linux-x64
+and linux-arm64: its version, its stage (GA as official, RC as
+release-candidate), each installer's address, its size from the download
+server, and the SHA-256 Ubiquiti publishes beside it. A post whose stage is
+unknown or whose Linux installers or checksums are missing stops the run.
+The catalog's floor is kept, and builds below it are left out.
+
+Exit status: 0 when the catalog was written, 1 when a post could not be
+read into it, 2 when Ubiquiti's servers could not be reached.
+"""
+
+import json
+import re
+import sys
+import urllib.error
+import urllib.request
+
+SITE = "https://community.ui.com/releases"
+API = "https://community.svc.ui.com/"
+DOWNLOADS = "https://fw-download.ubnt.com/data/unifi-os-server/"
+USER_AGENT = "docker-unifios-release-check"
+STAGES = {"GA": "official", "RC": "release-candidate"}
+PLATFORMS = {"linux-x64": re.compile(r"-linux-x64-"), "linux-arm64": re.compile(r"-linux-arm64-")}
+PLACEHOLDER = re.compile(r"\$\{\w+\}")
+SHA256 = re.compile(r"[0-9a-f]{64}")
+
+
+class Unreachable(Exception):
+    pass
+
+
+def fetch(url, data=None, method=None):
+    headers = {"User-Agent": USER_AGENT}
+    if data is not None:
+        headers["Content-Type"] = "application/json"
+    request = urllib.request.Request(url, data=data, headers=headers, method=method)
+    try:
+        with urllib.request.urlopen(request, timeout=60) as response:
+            return response.read(), response.headers
+    except (urllib.error.URLError, TimeoutError) as error:
+        raise Unreachable(f"{url}: {error}") from error
+
+
+def bundle_text():
+    page, _ = fetch(SITE)
+    match = re.search(rb'src="(/assets/index-[A-Za-z0-9_-]+\.js)"', page)
+    if not match:
+        raise ValueError(f"{SITE} names no script bundle")
+    bundle, _ = fetch("https://community.ui.com" + match.group(1).decode())
+    return bundle.decode("utf-8", "replace")
+
+
+class Api:
+    def __init__(self, js):
+        self.js = js
+        self.fragments = {}
+        for m in re.finditer(r"fragment (\w+) on \w+[^`]*", js):
+            self.fragments.setdefault(m.group(1), PLACEHOLDER.sub("", m.group(0)))
+
+    def document(self, name):
+        found = re.search(r"query " + name + r"\b[^`]*", self.js)
+        if not found:
+            raise ValueError(f"the site bundle has no query {name}")
+        query = PLACEHOLDER.sub("", found.group(0))
+        needed, pending = {}, [query]
+        while pending:
+            for ref in re.findall(r"\.\.\.(\w+)", pending.pop()):
+                if ref in self.fragments and ref not in needed:
+                    needed[ref] = self.fragments[ref]
+                    pending.append(self.fragments[ref])
+        return query + "\n" + "\n".join(needed.values())
+
+    def call(self, name, variables):
+        body = json.dumps({"operationName": name, "query": self.document(name), "variables": variables})
+        raw, _ = fetch(API, body.encode())
+        result = json.loads(raw)
+        if result.get("errors"):
+            raise ValueError(f"{name}: {json.dumps(result['errors'])[:600]}")
+        return result["data"]
+
+
+def size_of(url):
+    _, headers = fetch(url, method="HEAD")
+    length = headers.get("Content-Length")
+    if length is None or not length.isdigit():
+        raise ValueError(f"{url} reports no size")
+    return int(length)
+
+
+def published_sha256(url):
+    raw, _ = fetch(url + ".sha256sum")
+    text = raw.decode("ascii", "replace").strip().lower()
+    digest = text.split()[0] if text else ""
+    if not SHA256.fullmatch(digest):
+        raise ValueError(f"{url}.sha256sum holds no SHA-256: {text[:100]!r}")
+    return digest
+
+
+def builds(api):
+    posts, offset = [], 0
+    while True:
+        page = api.call("GetReleases", {"limit": 50, "offset": offset, "searchTerm": "UniFi OS Server", "sortBy": "LATEST"})
+        items = page["releases"]["items"]
+        posts += [p for p in items if p.get("title") == "UniFi OS Server"]
+        offset += len(items)
+        if not items or offset >= page["releases"]["totalCount"]:
+            break
+    out = []
+    for post in posts:
+        stage = post.get("stage")
+        if stage not in STAGES:
+            raise ValueError(f"UniFi OS Server {post.get('version')} has stage {stage!r}, which the catalog does not map")
+        release = api.call("GetRelease", {"id": post["id"]})["release"]
+        links = set(re.findall(re.escape(DOWNLOADS) + r"[A-Za-z0-9._-]+", json.dumps(release)))
+        for platform, pattern in PLATFORMS.items():
+            installers = sorted(u for u in links if pattern.search(u) and not u.endswith(("sum", ".exe", ".dmg")))
+            if len(installers) != 1:
+                raise ValueError(f"UniFi OS Server {post['version']} names {len(installers)} {platform} installers")
+            url = installers[0]
+            out.append({
+                "version": post["version"],
+                "channel": STAGES[stage],
+                "platform": platform,
+                "url": url,
+                "size": size_of(url),
+                "sha256": published_sha256(url),
+            })
+            print(f"{post['version']} {STAGES[stage]} {platform}: {url}", flush=True)
+    return out
+
+
+def main(argv):
+    target = argv[1] if len(argv) > 1 else "catalog/uos.json"
+    try:
+        found = builds(Api(bundle_text()))
+    except Unreachable as error:
+        print(f"could not reach Ubiquiti: {error}", file=sys.stderr, flush=True)
+        return 2
+    except (ValueError, KeyError, TypeError) as error:
+        print(f"could not read the release posts: {error}", file=sys.stderr, flush=True)
+        return 1
+    if not found:
+        print("no UniFi OS Server release posts were found", file=sys.stderr, flush=True)
+        return 1
+    with open(target, encoding="utf-8") as current:
+        floor = json.load(current)["floor"]
+    key = lambda version: tuple(int(p) for p in version.split("."))
+    kept = [b for b in found if key(b["version"]) >= key(floor["version"])]
+    for build in found:
+        if build not in kept:
+            print(f"left out {build['version']} {build['platform']}: below the floor {floor['version']}", flush=True)
+    kept.sort(key=lambda b: (key(b["version"]), b["platform"]), reverse=True)
+    with open(target, "w", encoding="utf-8", newline="\n") as catalog:
+        json.dump({"floor": floor, "builds": kept}, catalog, indent=2)
+        catalog.write("\n")
+    print(f"wrote {len(kept)} builds to {target}", flush=True)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

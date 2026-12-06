@@ -26,9 +26,34 @@ pub struct Build {
     pub sha256: Option<String>,
 }
 
+/// The oldest version the catalog offers, and the advisory that sets it.
+#[derive(Debug, Deserialize)]
+struct Floor {
+    version: String,
+    reason: String,
+}
+
 #[derive(Debug, Deserialize)]
 struct Catalog {
+    floor: Floor,
     builds: Vec<Build>,
+}
+
+fn catalog() -> Result<Catalog> {
+    serde_json::from_str(CATALOG).context(|| "the built-in catalog".to_string())
+}
+
+/// Why `version` should not be installed, when it is below the floor.
+pub fn below_floor(version: &str) -> Result<Option<String>> {
+    let floor = catalog()?.floor;
+    if version_key(version)? < version_key(&floor.version)? {
+        Ok(Some(format!(
+            "UniFi OS Server {version} is below {}: {}",
+            floor.version, floor.reason
+        )))
+    } else {
+        Ok(None)
+    }
 }
 
 /// A version's numbers, for ordering 5.1.9 below 5.1.42.
@@ -141,17 +166,24 @@ pub fn choose(
             sha256,
         });
     }
-    let catalog: Catalog =
-        serde_json::from_str(CATALOG).context(|| "the built-in catalog".to_string())?;
+    let catalog = catalog()?;
+    let floor = version_key(&catalog.floor.version)?;
+    let mut here = Vec::new();
+    for build in catalog.builds.iter().filter(|b| b.platform == platform) {
+        if version_key(&build.version)? >= floor {
+            here.push(build);
+        }
+    }
     let wanted = version.unwrap_or("latest");
-    let here = catalog.builds.iter().filter(|b| b.platform == platform);
     let found = match wanted {
-        "latest" => newest(here)?,
-        "stable" => newest(here.filter(|b| b.channel == "official"))?,
-        exact => catalog
-            .builds
-            .iter()
-            .find(|b| b.version == exact && b.platform == platform),
+        "latest" => newest(here.iter().copied())?,
+        "stable" => newest(here.iter().copied().filter(|b| b.channel == "official"))?,
+        exact => {
+            if let Some(reason) = below_floor(exact)? {
+                return Err(Error::new(reason));
+            }
+            here.iter().copied().find(|b| b.version == exact)
+        }
     };
     if let Some(build) = found {
         return Ok(build.clone());
@@ -206,6 +238,14 @@ mod tests {
         );
         assert!(choose(Some("4.0.0"), None, None, None).is_err());
         assert!(version_key("5.1.9").unwrap() < version_key("5.1.42").unwrap());
+    }
+
+    #[test]
+    fn refuses_builds_below_the_floor() {
+        assert!(below_floor("5.0.6").unwrap().is_some());
+        assert!(below_floor("4.3.6").unwrap().is_some());
+        assert!(below_floor("5.0.8").unwrap().is_none());
+        assert!(choose(Some("5.0.6"), None, None, None).is_err());
     }
 
     #[test]
