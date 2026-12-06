@@ -18,12 +18,16 @@ servers could not be reached.
 """
 
 import json
+import os
 import re
 import struct
 import sys
 import urllib.error
 import urllib.request
 import zlib
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import installer_zip  # noqa: E402  (beside this script, which python -I leaves off the path)
 
 SITE = "https://community.ui.com/releases"
 API = "https://community.svc.ui.com/"
@@ -123,44 +127,16 @@ def bundled_network(url, size):
     """The unifi package's version in the *.dpkg.status entry of the ZIP
     appended to the installer at url, read with range requests; None when
     the installer has no such entry, as 5.x installers have not."""
-    tail_start = max(0, size - 65558)
-    tail = byte_range(url, tail_start, size - 1)
-    end_record = tail.rfind(b"PK\x05\x06")
-    if end_record < 0 or end_record + 22 > len(tail):
-        raise ValueError(f"{url} has no ZIP end record in its last {len(tail)} bytes")
-    cd_size, cd_offset = struct.unpack_from("<II", tail, end_record + 12)
-    cd_start = tail_start + end_record - cd_size
-    if cd_size == 0xFFFFFFFF or cd_offset == 0xFFFFFFFF or cd_start < 0:
-        raise ValueError(f"{url} has a ZIP64 or damaged central directory")
-    prefix = cd_start - cd_offset
-    directory = byte_range(url, cd_start, cd_start + cd_size - 1)
-    pos = 0
-    while pos + 46 <= len(directory):
-        if directory[pos:pos + 4] != b"PK\x01\x02":
-            raise ValueError(f"{url} has a damaged central directory entry at {pos}")
-        method = struct.unpack_from("<H", directory, pos + 10)[0]
-        compressed = struct.unpack_from("<I", directory, pos + 20)[0]
-        name_len, extra_len, comment_len = struct.unpack_from("<HHH", directory, pos + 28)
-        local = struct.unpack_from("<I", directory, pos + 42)[0]
-        name = directory[pos + 46:pos + 46 + name_len].decode("utf-8", "replace")
-        pos += 46 + name_len + extra_len + comment_len
-        if not name.endswith(".dpkg.status"):
-            continue
-        header = byte_range(url, prefix + local, prefix + local + 29)
-        local_name_len, local_extra_len = struct.unpack_from("<HH", header, 26)
-        data_start = prefix + local + 30 + local_name_len + local_extra_len
-        data = byte_range(url, data_start, data_start + compressed - 1)
-        if method == 8:
-            data = zlib.decompress(data, -15)
-        elif method != 0:
-            raise ValueError(f"{url}: {name} uses ZIP method {method}")
-        for block in data.decode("utf-8", "replace").split("\n\n"):
-            if re.search(r"^Package: unifi$", block, re.M):
-                version = re.search(r"^Version: (\S+)$", block, re.M)
-                if version:
-                    return version.group(1)
-        raise ValueError(f"{url}: {name} lists no unifi package")
-    return None
+    archive = installer_zip.Archive(lambda start, end: byte_range(url, start, end), size, url)
+    name = archive.find(".dpkg.status")
+    if name is None:
+        return None
+    for block in archive.read(name).decode("utf-8", "replace").split("\n\n"):
+        if re.search(r"^Package: unifi$", block, re.M):
+            version = re.search(r"^Version: (\S+)$", block, re.M)
+            if version:
+                return version.group(1)
+    raise ValueError(f"{url}: {name} lists no unifi package")
 
 
 def builds(api):
