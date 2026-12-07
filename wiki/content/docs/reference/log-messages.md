@@ -22,6 +22,7 @@ Every setting is checked before anything changes, so these come first.
 | `error: UOS_INSTALLER_SHA256 is not 64 hexadecimal digits`, `error: UOS_INSTALLER_SIZE "<value>": <reason>` | |
 | `error: the installer's file name holds no version; give an exact UOS_VERSION beside UOS_INSTALLER_URL` | |
 | `warning: UniFi OS Server <version> is below 5.0.8: ...; installing it because UOS_INSTALLER_URL names it` | |
+| `error: /unifios is mode <mode>, so UniFi OS's services, which run as users of their own, cannot reach their data in it; run chmod 711 or chmod 755 on the host folder mapped to it` | [How To Fix A Failure](../../how-to/fix-a-failure/#the-appdata-folders-mode) |
 
 ## The cgroup tree
 
@@ -69,6 +70,8 @@ Every setting is checked before anything changes, so these come first.
 | `dpkg: <line>` | dpkg's own lines while it installs the build's tested Debian updates |
 | `installed <n> tested Debian updates: <package> <version>, ...` | [How The Container Works](../../explanation/how-the-container-works/) |
 | `cleared the setuid and setgid bits dpkg gave back to <n>: <paths>` | |
+| `made this install its own snakeoil key and certificate` | Ubiquiti's image carries one pair for every install |
+| `warning: make-ssl-cert could not renew the snakeoil key (<status>); the image's own stays`, `warning: make-ssl-cert could not run (<reason>); the image's snakeoil key stays` | the start goes on |
 | `warning: none of the <n> tested Debian updates is installed, because <n> could not be had: <package> <version>: <reason>; ...` | UniFi OS starts on Ubiquiti's packages |
 | `error: dpkg could not install the tested Debian updates (<status>), as its lines above say; ...` | dpkg refused them; its `dpkg:` lines come just before |
 | `UniFi OS Server <version> is unpacked: <n> entries written, <n> whiteouts applied, <n> left alone` | |

@@ -31,7 +31,7 @@ The table is written before UniFi OS starts, in the container's own network name
 
 ## Identity
 
-Ubiquiti's image carries one fixed machine ID, the same for every install of a build. Each install here gets its own, made from its UUID, so no two installs share one.
+Ubiquiti's image carries one fixed machine ID, the same for every install of a build. Each install here gets its own, made from its UUID, so no two installs share one. The image also carries one snakeoil key and certificate, Debian's default pair; each unpack makes the install a pair of its own.
 
 ## Downgrades
 

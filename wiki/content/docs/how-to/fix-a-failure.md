@@ -27,6 +27,10 @@ The bootstrapper uses SYS_ADMIN once and drops it before UniFi OS starts ([Secur
 
 `neither <path> nor /unifios is a volume; map a host folder to /unifios so UniFi OS keeps its data`: map a host folder to `/unifios`, such as `-v /srv/unifios:/unifios`. Without one, UniFi OS's data would go with the container.
 
+## The appdata folder's mode
+
+`/unifios is mode 0700, so UniFi OS's services, which run as users of their own, cannot reach their data in it; run chmod 711 or chmod 755 on the host folder mapped to it`: UniFi OS's databases and services run as users of their own, and each must pass through the appdata folder to reach its data. Give the host folder mapped to `/unifios` mode 711 or 755, such as `chmod 755 /mnt/user/appdata/unifios`, and start the container again. Nothing has changed at this point.
+
 ## The firewall
 
 `<reason>; UNIFIOS_FIREWALL=false starts UniFi OS without the firewall`: the firewall could not be written. The container needs `--cap-add=NET_ADMIN`, and the host's kernel nftables, which most load on first use. `UNIFIOS_FIREWALL=false` starts UniFi OS without the firewall, every port the container publishes then reaching UniFi OS's services.
