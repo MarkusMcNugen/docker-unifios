@@ -7,13 +7,13 @@
 # appdata/import and check that the start reads the USG from it, that setup is
 # offered the backup, that the manager puts it where UniFi Core restores it
 # from and lets appdata/import's copy go, and that setup's restore, sent as
-# setup's Finish sends it, brings back the network and the USG with the owner
-# setup names, which the manager then records.
+# setup's Finish sends it, brings back the network and the USG, which the
+# manager then records; the local owner's sign-in after it is reported in an
+# INFO line, since setup's import signs its owner in through a UI account.
 # Prints PASS, FAIL and INFO lines; the containers, the test network, the
 # image and the work folder are removed on every exit path.
 # A wait that passes its bound is a FAIL: 600 s for the classic controller,
-# 1800 s for an unpack, 900 s for UniFi OS and for the restore, 600 s for the
-# owner's sign-in after it.
+# 1800 s for an unpack, 900 s for UniFi OS and for the restore.
 #
 # usage: sh classic-import.sh SOURCE.tar.gz [TO]
 # ENGINE is podman (default) or docker; WORK_BASE is the folder the work
@@ -234,21 +234,23 @@ else
     result FAIL "setup's restore brings back the 7.2.92 network and USG" \
         "restore HTTP '$restored', networks '$networks', gateways '$gateways' after $waited s; $("$ENGINE" exec "$NAME" journalctl -u unifi-core --no-pager 2>/dev/null | grep -i -E 'restore|import' | tail -n 3 | tr '\n' ' ' | cut -c1-400)"
 fi
-# Sign-in is tried once a minute until it works or 600 s pass.
-signed="" waited=0
-while [ "$waited" -lt 600 ]; do
-    signed=$("$ENGINE" exec "$NAME" curl -sk -m 60 -w '\n%{http_code}' -H 'Content-Type: application/json' \
-        --data "{\"username\":\"owner\",\"password\":\"$owner_password\"}" https://127.0.0.1/api/auth/login 2>&1)
-    [ "$(printf '%s\n' "$signed" | tail -n 1)" = 200 ] && break
-    sleep 60
-    waited=$((waited + 60))
+# Sign-in after setup's import is reported, not judged: setup's new owner and
+# the backup's own admin are each tried after 600 s and again after 1200 s.
+# login NAME PASSWORD: prints the answer to a sign-in, then its HTTP status.
+login() {
+    "$ENGINE" exec "$NAME" curl -sk -m 60 -w ' HTTP %{http_code}' -H 'Content-Type: application/json' \
+        --data "{\"username\":\"$1\",\"password\":\"$2\"}" https://127.0.0.1/api/auth/login 2>&1 | tr '\n' ' ' | cut -c1-200
+}
+owner_answer="" admin_answer="" waited=0
+while [ "$waited" -lt 1200 ]; do
+    sleep 600
+    waited=$((waited + 600))
+    owner_answer=$(login owner "$owner_password")
+    admin_answer=$(login tester "$classic_password")
+    case "$owner_answer $admin_answer" in *"HTTP 200"*) break ;; esac
 done
-if [ "$(printf '%s\n' "$signed" | tail -n 1)" = 200 ]; then
-    result PASS "the owner setup names signs in after the restore" "after about $waited s"
-else
-    result FAIL "the owner setup names signs in after the restore" \
-        "after $waited s: '$(printf '%s' "$signed" | tr '\n' ' ' | cut -c1-200)'; progress $("$ENGINE" exec "$NAME" curl -sk -m 30 https://127.0.0.1/api/backup/setup/restore/progress 2>&1 | tr '\n' ' ' | cut -c1-400); system $("$ENGINE" exec "$NAME" curl -sk -m 30 https://127.0.0.1/api/system 2>&1 | tr '\n' ' ' | cut -c1-200)"
-fi
+echo "INFO after $waited s, the sign-in of setup's new owner answers: $owner_answer"
+echo "INFO after $waited s, the sign-in of the backup's own admin answers: $admin_answer"
 waited=0
 while [ "$waited" -lt 300 ] && ! record | grep -q '"UGW3"'; do
     sleep 10
