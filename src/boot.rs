@@ -262,6 +262,119 @@ fn check_appdata_mode(appdata: &Path) -> Result<()> {
     Ok(())
 }
 
+/// Where the kernel lists the virtual network interfaces of this namespace.
+const VIRTUAL_NET: &str = "/sys/devices/virtual/net";
+
+/// Refuses a network namespace without a virtual interface named eth0 or
+/// tap0: Ubiquiti's ubnt-tools gives UniFi Core the console's serial number
+/// from one of them, and UniFi Core stops at every start without it.
+fn check_network_interface(virtual_net: &Path) -> Result<()> {
+    for name in ["eth0", "tap0"] {
+        let path = virtual_net.join(name);
+        match fs::symlink_metadata(&path) {
+            Ok(_) => return Ok(()),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(Error::new(format!("{}: {error}", path.display()))),
+        }
+    }
+    Err(Error::new(
+        "this container has no virtual network interface named eth0, which UniFi OS takes its serial number from, as host networking and --network none leave it; start it on a bridge, macvlan or ipvlan network, such as Unraid's br0",
+    ))
+}
+
+/// Where UniFi Network kept its data in 5.x builds, and where 6.x builds keep
+/// it.
+const OLD_NETWORK_DATA: &str = "/var/lib/unifi";
+const NEW_NETWORK_DATA: &str = "/data/unifi/data";
+/// Where a 6.x entrypoint runs Ubiquiti's updater to finish moving a 5.x
+/// install to 6.x.
+const TRIXIE_UPDATER: &str = "/persistent/migrate60/uof-updater";
+
+/// Moves every entry of `old` into `new` while `new` is empty or absent, as
+/// Ubiquiti's installer moves UniFi Network's data when it moves an install
+/// from 5.x to 6.x; returns how many entries moved. A `new` that holds files
+/// is left alone and nothing moves.
+fn move_network_data(old: &Path, new: &Path) -> Result<usize> {
+    let entries: Vec<PathBuf> = match fs::read_dir(old) {
+        Ok(dir) => dir
+            .map(|entry| entry.map(|e| e.path()))
+            .collect::<io::Result<_>>()
+            .context(|| format!("list {}", old.display()))?,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(0),
+        Err(error) => return Err(Error::new(format!("{}: {error}", old.display()))),
+    };
+    if entries.is_empty() {
+        return Ok(0);
+    }
+    match fs::read_dir(new) {
+        Ok(mut dir) => {
+            if dir.next().is_some() {
+                log(&format!(
+                    "warning: {} already holds files, so UniFi Network's data stays in {}",
+                    new.display(),
+                    old.display()
+                ));
+                return Ok(0);
+            }
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            fs::create_dir_all(new).context(|| format!("create {}", new.display()))?;
+        }
+        Err(error) => return Err(Error::new(format!("{}: {error}", new.display()))),
+    }
+    for entry in &entries {
+        let Some(name) = entry.file_name() else {
+            continue;
+        };
+        fs::rename(entry, new.join(name))
+            .context(|| format!("move {} into {}", entry.display(), new.display()))?;
+    }
+    Ok(entries.len())
+}
+
+/// Writes the installer's trixie.uof.updater to `dest`, executable, where a
+/// 6.x entrypoint runs it to finish moving a 5.x install; an installer
+/// without one is logged.
+fn place_trixie_updater(archive: &zipread::Archive, dest: &Path) -> Result<()> {
+    let Some(entry) = archive
+        .entries()
+        .iter()
+        .find(|e| e.name == "trixie.uof.updater")
+    else {
+        log(
+            "warning: this installer carries no trixie.uof.updater, so UniFi OS repeats its 5.x migration steps at each start",
+        );
+        return Ok(());
+    };
+    if let Some(parent) = dest.parent() {
+        fs::create_dir_all(parent).context(|| format!("create {}", parent.display()))?;
+    }
+    let partial = dest.with_extension("partial");
+    let mut out = fs::File::create(&partial).context(|| format!("create {}", partial.display()))?;
+    io::copy(&mut archive.reader(entry)?, &mut out)
+        .context(|| format!("write {}", partial.display()))?;
+    fs::set_permissions(&partial, fs::Permissions::from_mode(0o755))
+        .context(|| format!("chmod {}", partial.display()))?;
+    fs::rename(&partial, dest).context(|| format!("write {}", dest.display()))?;
+    log(&format!(
+        "placed Ubiquiti's trixie updater at {}, which the 6.x entrypoint runs to finish the move",
+        dest.display()
+    ));
+    Ok(())
+}
+
+/// The APP_VERSION the image's entrypoint expects: a 6.x entrypoint writes
+/// `.v$APP_VERSION` into /usr/lib/version and takes the bare version, a 5.x
+/// one writes `.$APP_VERSION` and takes it with its v.
+fn app_version(version: &str, entrypoint: &Path) -> Result<String> {
+    match fs::read_to_string(entrypoint) {
+        Ok(script) if script.contains(".v$APP_VERSION") => Ok(version.to_string()),
+        Ok(_) => Ok(format!("v{version}")),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(format!("v{version}")),
+        Err(error) => Err(Error::new(format!("{}: {error}", entrypoint.display()))),
+    }
+}
+
 /// The UOS_UUID this install keeps: the one Ubiquiti's entrypoint saved in
 /// /data/uos_uuid, else UOS_UUID from the settings, else a new version 5
 /// UUID, the version UniFi Network requires.
@@ -549,6 +662,7 @@ fn install(
     mounts: &Mounts,
     marker: Option<&Installed>,
     debian_mode: debian::Mode,
+    from_5x: bool,
 ) -> Result<Installed> {
     if marker.is_some()
         || Path::new("/usr/lib/version").exists()
@@ -582,6 +696,15 @@ fn install(
     report_setid(&counts.setid_removed)?;
     apply_overlay(Path::new(OVERLAY_DIR), Path::new("/"))?;
     mask_units()?;
+    if from_5x && major_of(&build.version)? >= 6 {
+        let moved = move_network_data(Path::new(OLD_NETWORK_DATA), Path::new(NEW_NETWORK_DATA))?;
+        if moved > 0 {
+            log(&format!(
+                "moved {moved} entries of UniFi Network's data from {OLD_NETWORK_DATA} to {NEW_NETWORK_DATA}, as Ubiquiti's installer does when it moves a 5.x install to 6.x"
+            ));
+        }
+        place_trixie_updater(&archive, Path::new(TRIXIE_UPDATER))?;
+    }
     if debian_mode == debian::Mode::Tested {
         let updates = debian::updates_for(&build.version, &build.platform)?;
         debian::install_tested(&updates, &appdata.join("cache").join("debian"))?;
@@ -623,6 +746,19 @@ fn last_run_path(appdata: &Path, mounts: &Mounts) -> PathBuf {
     } else {
         PathBuf::from("/data/.unifios-last-run.json")
     }
+}
+
+/// The major version of the build that last ran on the data, when one is
+/// recorded.
+fn last_run_major(record: &Path) -> Result<Option<u32>> {
+    let bytes = match fs::read(record) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(Error::new(format!("{}: {error}", record.display()))),
+    };
+    let last: LastRun =
+        serde_json::from_slice(&bytes).context(|| format!("parse {}", record.display()))?;
+    major_of(&last.version).map(Some)
 }
 
 /// Refuses `version` when it is older than the build that last ran on the
@@ -926,6 +1062,7 @@ pub fn run() -> Result<Infallible> {
 
     let appdata = appdata()?;
     check_appdata_mode(&appdata)?;
+    check_network_interface(Path::new(VIRTUAL_NET))?;
 
     let mounts = Mounts::read()?;
     let mode = system::prepare_cgroups(&mounts)?;
@@ -938,6 +1075,7 @@ pub fn run() -> Result<Infallible> {
 
     let last_run = last_run_path(&appdata, &mounts);
     check_downgrade(&last_run, &build.version, flag(ALLOW_DOWNGRADE)?)?;
+    let from_5x = last_run_major(&last_run)?.is_some_and(|major| major < 6);
 
     let marker = read_marker()?;
     let installed = match marker {
@@ -948,7 +1086,14 @@ pub fn run() -> Result<Infallible> {
             ));
             m
         }
-        other => install(&build, &appdata, &mounts, other.as_ref(), debian_mode)?,
+        other => install(
+            &build,
+            &appdata,
+            &mounts,
+            other.as_ref(),
+            debian_mode,
+            from_5x,
+        )?,
     };
     if debian_mode == debian::Mode::Latest {
         debian::install_latest()?;
@@ -970,21 +1115,24 @@ pub fn run() -> Result<Infallible> {
     record_last_run(&last_run, &installed.version)?;
 
     let platform = catalog::platform()?;
+    let (program, args) = installed
+        .command
+        .split_first()
+        .ok_or_else(|| Error::new("the install marker names no command"))?;
     let mut env: BTreeMap<OsString, OsString> = std::env::vars_os().collect();
     for (name, value) in [
         ("container", "podman".to_string()),
         ("APP_MODEL", "UOSSERVER".to_string()),
         ("PRODUCT_NAME", "UniFi OS Server".to_string()),
         ("FIRMWARE_PLATFORM", platform.to_string()),
-        ("APP_VERSION", format!("v{}", installed.version)),
+        (
+            "APP_VERSION",
+            app_version(&installed.version, Path::new(program))?,
+        ),
         ("UOS_UUID", uuid),
     ] {
         env.insert(name.into(), value.into());
     }
-    let (program, args) = installed
-        .command
-        .split_first()
-        .ok_or_else(|| Error::new("the install marker names no command"))?;
     log(&format!(
         "starting UniFi OS Server {} with {}",
         installed.version,
@@ -1066,6 +1214,70 @@ mod tests {
         fs::set_permissions(&dir, fs::Permissions::from_mode(0o755)).unwrap();
         check_appdata_mode(&dir).unwrap();
         check_appdata_mode(&dir.join("missing")).unwrap();
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn refuses_a_namespace_without_a_virtual_eth0_or_tap0() {
+        let net = crate::scratch::folder("virtual-net");
+        fs::create_dir(net.join("lo")).unwrap();
+        let refused = check_network_interface(&net).unwrap_err().to_string();
+        assert!(
+            refused.contains("no virtual network interface named eth0"),
+            "{refused}"
+        );
+        fs::create_dir(net.join("tap0")).unwrap();
+        check_network_interface(&net).unwrap();
+        fs::remove_dir(net.join("tap0")).unwrap();
+        fs::create_dir(net.join("eth0")).unwrap();
+        check_network_interface(&net).unwrap();
+        assert!(check_network_interface(&net.join("missing")).is_err());
+        fs::remove_dir_all(&net).unwrap();
+    }
+
+    #[test]
+    fn moves_network_data_only_into_an_empty_folder() {
+        let dir = crate::scratch::folder("network-data");
+        let (old, new) = (dir.join("var_lib_unifi"), dir.join("data/unifi/data"));
+        assert_eq!(move_network_data(&old, &new).unwrap(), 0);
+        fs::create_dir_all(old.join("db")).unwrap();
+        fs::write(old.join("system.properties"), "a=b\n").unwrap();
+        assert_eq!(move_network_data(&old, &new).unwrap(), 2);
+        assert!(new.join("db").is_dir());
+        assert_eq!(
+            fs::read_to_string(new.join("system.properties")).unwrap(),
+            "a=b\n"
+        );
+        assert_eq!(fs::read_dir(&old).unwrap().count(), 0);
+        fs::write(old.join("late"), "x").unwrap();
+        assert_eq!(move_network_data(&old, &new).unwrap(), 0);
+        assert!(old.join("late").exists());
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn gives_app_version_in_the_form_each_entrypoint_expects() {
+        let dir = crate::scratch::folder("entrypoints");
+        let six = dir.join("six.sh");
+        fs::write(&six, "echo \"$APP_MODEL.0000000.v$APP_VERSION.0000000\"\n").unwrap();
+        let five = dir.join("five.sh");
+        fs::write(&five, "echo \"$APP_MODEL.0000000.$APP_VERSION.0000000\"\n").unwrap();
+        assert_eq!(app_version("6.0.24", &six).unwrap(), "6.0.24");
+        assert_eq!(app_version("5.1.42", &five).unwrap(), "v5.1.42");
+        assert_eq!(
+            app_version("5.1.42", &dir.join("none.sh")).unwrap(),
+            "v5.1.42"
+        );
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn reads_the_last_builds_major_version() {
+        let dir = crate::scratch::folder("last-major");
+        let record = dir.join("last-run.json");
+        assert_eq!(last_run_major(&record).unwrap(), None);
+        record_last_run(&record, "5.1.42").unwrap();
+        assert_eq!(last_run_major(&record).unwrap(), Some(5));
         fs::remove_dir_all(&dir).unwrap();
     }
 
