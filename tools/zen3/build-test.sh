@@ -69,3 +69,4 @@ podman run --rm -v "$WORK/src:/src" -w /src "$IMAGE" sh -euc '
     fi
     exit "$failed"' || failed=1
 echo "RESULT rc=$failed"
+[ "$failed" -eq 0 ]
