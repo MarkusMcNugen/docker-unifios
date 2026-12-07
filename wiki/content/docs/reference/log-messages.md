@@ -143,4 +143,10 @@ The UOS Server Manager and the discovery relay write to the journal inside the c
 | `manager: <reason>` | the manager could not reach UniFi Core, or the connection broke |
 | `manager: UniFi Network has adopted <models>` | the adopted devices changed, or were read the first time; for a legacy gateway, `; UniFi Network 11.0.0 and later no longer support <model>` follows, and with none, `UniFi Network has adopted no devices` |
 | `manager: could not read UniFi Network's adopted devices: <reason>` | the record keeps what it held |
+| `manager: setup's legacy import holds the UniFi Network <version> backup <path>` | setup asked for the backup waiting to be imported, which now waits where setup restores it from |
+| `manager: <path> is removed, since UniFi OS holds its copy` | the backup was in `import` |
+| `manager: <path> stays, since UNIFIOS_IMPORT_FILE names it` | |
+| `manager: setup finished without importing <path>, so it is removed` | |
+| `manager: legacyNetBackup: <reason>` | setup could not have the backup, and shows Failed to import UniFi Network |
+| `manager: hasLegacyNet: <reason>`, `manager: setupCompleted: <reason>` | |
 | `relay: device discovery arriving on udp 10002 goes on to 127.255.255.255:10001` | the relay is listening |

@@ -17,6 +17,7 @@ mod error;
 mod fetch;
 mod firewall;
 mod layout;
+mod legacy;
 mod manager;
 mod oci;
 mod relay;

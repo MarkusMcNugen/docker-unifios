@@ -19,7 +19,7 @@ weight: 2
 | `last-run.json` | | the build that last ran on this data, which a later start compares with the build it is asked for ([How To Choose A Version](../../how-to/choose-a-version/#go-back-to-an-older-build)) |
 | `uos-systemState.json` | | the latest system state UniFi OS reported to the UOS Server Manager, with the time it came |
 | `adopted-devices.json` | | the models of the devices UniFi Network has adopted, as the UOS Server Manager last read them, which a start compares with the build it is asked for ([How To Choose A Version](../../how-to/choose-a-version/#keep-a-usg-supported)) |
-| `import` | | a UniFi Network backup (`.unf`) to be restored, whose adopted devices each start reads |
+| `import` | | a UniFi Network backup (`.unf`) to be restored, whose adopted devices each start reads and which UniFi OS's setup offers to restore; removed once setup has its copy or has finished without it ([How To Choose A Version](../../how-to/choose-a-version/#keep-a-usg-supported)) |
 
 The folders come from Ubiquiti's installer: `/data` and `/persistent`, which Ubiquiti's own launcher always keeps, and each path the installer's `mounts.json` lists, in a folder named after its key there. A build that lists another path gets another folder. `var_log_journal` is the image's own.
 

@@ -309,17 +309,18 @@ fn decrypt_backup(unf: &Path, zip: &Path) -> Result<()> {
     }
 }
 
-/// The models a .unf backup lists as adopted. The backup is decrypted into
-/// `scratch`, which is removed afterwards whether or not the read succeeds.
-pub fn read_backup(unf: &Path, scratch: &Path) -> Result<BTreeSet<String>> {
-    let outcome = decrypt_backup(unf, scratch).and_then(|()| adopted_in_archive(scratch));
+/// What `read` finds in the archive a .unf backup holds. The backup is
+/// decrypted into `scratch`, which is removed afterwards whether or not the
+/// read succeeds.
+fn read_archive<T>(unf: &Path, scratch: &Path, read: impl FnOnce(&Path) -> Result<T>) -> Result<T> {
+    let outcome = decrypt_backup(unf, scratch).and_then(|()| read(scratch));
     let removed = match fs::remove_file(scratch) {
         Ok(()) => Ok(()),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
         Err(error) => Err(Error::new(format!("remove {}: {error}", scratch.display()))),
     };
     match (outcome, removed) {
-        (Ok(adopted), Ok(())) => Ok(adopted),
+        (Ok(found), Ok(())) => Ok(found),
         (Err(error), Ok(())) => Err(Error::new(format!(
             "read the backup {}: {error}",
             unf.display()
@@ -329,6 +330,47 @@ pub fn read_backup(unf: &Path, scratch: &Path) -> Result<BTreeSet<String>> {
             "read the backup {}: {error}; {also}",
             unf.display()
         ))),
+    }
+}
+
+/// The models a .unf backup lists as adopted, decrypted through `scratch`.
+pub fn read_backup(unf: &Path, scratch: &Path) -> Result<BTreeSet<String>> {
+    read_archive(unf, scratch, adopted_in_archive)
+}
+
+/// The version of the UniFi Network that made a .unf backup, decrypted
+/// through `scratch`: its archive's version entry, which UniFi Core takes
+/// only as a version such as 10.6.109.
+pub fn network_version(unf: &Path, scratch: &Path) -> Result<String> {
+    read_archive(unf, scratch, version_in_archive)
+}
+
+fn version_in_archive(zip: &Path) -> Result<String> {
+    let text = unfzip::find(zip, "version", |entry| {
+        let mut text = String::new();
+        entry
+            .read_to_string(&mut text)
+            .context(|| "read its version entry".to_string())?;
+        Ok(text)
+    })?
+    .ok_or_else(|| Error::new("it holds no version entry naming the UniFi Network that made it"))?;
+    let written = text.trim();
+    let version = match written.strip_prefix('v') {
+        Some(rest) => rest,
+        None => written,
+    };
+    let number = |part: &str| {
+        !part.is_empty()
+            && part.bytes().all(|byte| byte.is_ascii_digit())
+            && (part.len() == 1 || !part.starts_with('0'))
+    };
+    let parts: Vec<&str> = version.split('.').collect();
+    if parts.len() == 3 && parts.iter().copied().all(number) {
+        Ok(version.to_string())
+    } else {
+        Err(Error::new(format!(
+            "its version entry, {written:?}, is not a version such as 10.6.109"
+        )))
     }
 }
 
@@ -732,7 +774,7 @@ pub fn adopted_at_start(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     use aws_lc_rs::cipher::{EncryptingKey, EncryptionContext};
@@ -834,7 +876,8 @@ mod tests {
         assert!(adopted_in_dump(short.as_slice()).is_err());
     }
 
-    fn encrypted_backup(zip: &[u8]) -> Vec<u8> {
+    /// `zip` encrypted as UniFi Network encrypts a .unf backup.
+    pub(crate) fn encrypted_backup(zip: &[u8]) -> Vec<u8> {
         let mut data = zip.to_vec();
         data.resize(zip.len().div_ceil(AES_BLOCK) * AES_BLOCK, 0);
         let key = EncryptingKey::cbc(UnboundCipherKey::new(&AES_128, BACKUP_KEY).unwrap()).unwrap();
@@ -850,6 +893,34 @@ mod tests {
         let mut encoder = GzEncoder::new(Vec::new(), Compression::default());
         encoder.write_all(bytes).unwrap();
         encoder.finish().unwrap()
+    }
+
+    #[test]
+    fn reads_the_network_version_a_backup_was_made_by() {
+        let dir = crate::scratch::folder("backup-version");
+        let unf = dir.join("network.unf");
+        let scratch = dir.join("decrypted.zip");
+        let zip = crate::zipread::tests::stored_zip(b"", "version", b"10.6.109\n");
+        fs::write(&unf, encrypted_backup(&zip)).unwrap();
+        assert_eq!(network_version(&unf, &scratch).unwrap(), "10.6.109");
+        assert!(!scratch.exists());
+        let entries: [(&str, &[u8]); 2] = [("version", b"7.2.92"), ("db.gz", b"")];
+        fs::write(
+            &unf,
+            encrypted_backup(&crate::unfzip::tests::network_zip(&entries)),
+        )
+        .unwrap();
+        assert_eq!(network_version(&unf, &scratch).unwrap(), "7.2.92");
+        let refused: [&[u8]; 4] = [b"10.6", b"10.06.1", b"ten", b"10.6.109.1"];
+        for written in refused {
+            let zip = crate::zipread::tests::stored_zip(b"", "version", written);
+            fs::write(&unf, encrypted_backup(&zip)).unwrap();
+            assert!(network_version(&unf, &scratch).is_err());
+            assert!(!scratch.exists());
+        }
+        let zip = crate::zipread::tests::stored_zip(b"", "db.gz", b"");
+        fs::write(&unf, encrypted_backup(&zip)).unwrap();
+        assert!(network_version(&unf, &scratch).is_err());
     }
 
     #[test]

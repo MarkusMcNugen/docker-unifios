@@ -13,11 +13,17 @@
 # writes it from UniFi Network's database, that a gateway model added to the
 # database is recorded as the container stops, and that a start reads the
 # adopted devices from a backup UniFi Network makes, both waiting in
-# appdata/import and as the newest automatic backup.
+# appdata/import and as the newest automatic backup. Last, a fresh install
+# with that backup in appdata/import, its installers kept, goes through
+# setup's legacy import: setup must be offered the backup, the manager must
+# put it where UniFi Core restores it from and let appdata/import's copy go,
+# and the restore must bring back the backup's gateway with the owner setup
+# names, which the manager then records.
 # Prints PASS, FAIL and INFO lines; the container, the test network, the
 # image and the work folder are removed on every exit path.
 # A wait that passes its bound is a FAIL: 1800 s for an unpack, 900 s for
-# systemd, 900 s for UniFi OS and UniFi Network to answer.
+# systemd, 900 s for UniFi OS and UniFi Network to answer and for setup's
+# restore, 600 s for the owner's sign-in after it.
 #
 # usage: sh migrate.sh SOURCE.tar.gz [FROM] [TO]
 # ENGINE is podman (default) or docker; WORK_BASE is the folder the work
@@ -101,8 +107,16 @@ start() {
         docker) set -- --cgroupns=private --cap-add SYS_ADMIN --tmpfs /run:exec --tmpfs /run/lock --tmpfs /tmp:exec ;;
         *) echo "CGROUP_MODE is podman or docker" >&2; return 1 ;;
     esac
-    "$ENGINE" run -d --name "$NAME" --hostname unifios-test --network "$NET" "$@" --cap-add NET_ADMIN --cap-add NET_RAW \
-        -v "$WORK/appdata:/unifios" -e UOS_VERSION="$version" -e UNIFIOS_COLOR=never "$TAG" >/dev/null
+    # Tried three times, since rootless podman 4.9 can fail to set up its
+    # network namespace ("failed to mount runtime directory for rootless netns").
+    tries=1
+    until "$ENGINE" run -d --name "$NAME" --hostname unifios-test --network "$NET" "$@" --cap-add NET_ADMIN --cap-add NET_RAW \
+        -v "$WORK/appdata:/unifios" -e UOS_VERSION="$version" -e UNIFIOS_COLOR=never "$TAG" >/dev/null; do
+        [ "$tries" -lt 3 ] || return 1
+        tries=$((tries + 1))
+        "$ENGINE" rm -f "$NAME" >/dev/null 2>&1
+        sleep 15
+    done
 }
 
 # remove_container: stops the container as Docker and Unraid stop one,
@@ -321,6 +335,82 @@ if wait_log 'no device record yet; the newest automatic backup, .*, lists adopte
 else
     result FAIL "with no record, a start reads the devices in the newest automatic backup" \
         "$("$ENGINE" logs "$NAME" 2>&1 | grep -E '^unifios:' | tail -n 3 | tr '\n' ' ')"
+fi
+
+# The fresh install: appdata moves aside with its installers kept, and the
+# backup waits in the new appdata/import.
+remove_container
+as_owner sh -c "mkdir -p '$WORK/fresh/import' && mv '$WORK/appdata/cache' '$WORK/fresh/cache' \
+    && cp '$WORK/appdata/data/unifi/data/backup/autobackup/autobackup_test.unf' '$WORK/fresh/import/controller.unf' \
+    && mv '$WORK/appdata' '$WORK/migrated' && mv '$WORK/fresh' '$WORK/appdata'"
+start "$TO" || { result FAIL "a fresh container starts with a backup waiting" "$ENGINE run failed"; exit 1; }
+offered="" staged="" waited=0
+if wait_log "starting UniFi OS Server $TO" 1800 && wait_ping 900; then
+    waited=0
+    while [ "$waited" -lt 600 ]; do
+        offered=$("$ENGINE" exec "$NAME" curl -sk -m 60 https://127.0.0.1/api/backup/setup/has-legacy-net 2>&1)
+        case $offered in *hasLegacyNet*) break ;; esac
+        sleep 15
+        waited=$((waited + 15))
+    done
+    staged=$("$ENGINE" exec "$NAME" curl -sk -m 700 -X POST -H 'Content-Type: application/json' --data '{}' \
+        https://127.0.0.1/api/backup/setup/legacy-net-backup 2>&1)
+fi
+case $offered in
+    *'"hasLegacyNet":true'*) result PASS "setup is offered the backup waiting in appdata/import" "$offered" ;;
+    *) result FAIL "setup is offered the backup waiting in appdata/import" "'$offered' after $waited s" ;;
+esac
+stage=/data/unifi-core/uploads/extracted-backup-legacy-net-migration/backup
+if printf '%s\n' "$staged" | grep -q '"backupCreated":true' \
+    && "$ENGINE" exec "$NAME" test -s "$stage/network/network_backup.unf" \
+    && "$ENGINE" exec "$NAME" grep -q -E '"network": *"[0-9]+\.[0-9]+\.[0-9]+"' "$stage/package-versions.json" \
+    && ! as_owner test -e "$WORK/appdata/import/controller.unf"; then
+    result PASS "the manager puts the backup where UniFi Core restores it from and lets appdata/import's copy go" \
+        "$("$ENGINE" exec "$NAME" cat "$stage/package-versions.json" "$stage/metadata.json" 2>&1 | tr -d ' \n')"
+else
+    result FAIL "the manager puts the backup where UniFi Core restores it from and lets appdata/import's copy go" \
+        "'$staged'; $("$ENGINE" exec "$NAME" journalctl -u unifios-manager --no-pager 2>/dev/null | grep -E 'legacy|import' | tail -n 2 | tr '\n' ' ')"
+fi
+# The body setup's Finish sends, with a local owner in place of a UI account.
+restored=$("$ENGINE" exec "$NAME" curl -sk -m 120 -o /dev/null -w '%{http_code}' -H 'Content-Type: application/json' \
+    --data "{\"restoreSettings\":true,\"migrateLocalAdmins\":true,\"setupData\":{\"name\":\"unifios-test\",\"username\":\"tester\",\"password\":\"$owner_password\",\"timezone\":\"UTC\"}}" \
+    https://127.0.0.1/api/backup/setup/restore/legacy-net-migration 2>&1)
+gateways="" waited=0
+while [ "$waited" -lt 900 ]; do
+    gateways=$("$ENGINE" exec "$NAME" /usr/bin/mongo --quiet --port 27117 ace \
+        --eval 'print(db.device.count({model: "UGW3", name: "unifios-test-gateway"}))' 2>/dev/null)
+    [ "$gateways" = 1 ] && break
+    sleep 15
+    waited=$((waited + 15))
+done
+if [ "$restored" = 202 ] && [ "$gateways" = 1 ]; then
+    result PASS "setup's restore brings back the backup's gateway" "restore HTTP $restored; the gateway after about $waited s"
+else
+    result FAIL "setup's restore brings back the backup's gateway" \
+        "restore HTTP '$restored', gateways '$gateways' after $waited s, running $("$ENGINE" inspect -f '{{.State.Running}}' "$NAME" 2>&1); $("$ENGINE" exec "$NAME" journalctl -u unifi-core --no-pager 2>/dev/null | grep -i -E 'restore|import' | tail -n 3 | tr '\n' ' ' | cut -c1-400)"
+fi
+# Sign-in is tried once a minute until it works or 600 s pass.
+signed=no waited=0
+while [ "$waited" -lt 600 ]; do
+    sign_in && { signed=yes; break; }
+    sleep 60
+    waited=$((waited + 60))
+done
+if [ "$signed" = yes ]; then
+    result PASS "the owner setup names signs in after the restore" "after about $waited s"
+else
+    result FAIL "the owner setup names signs in after the restore" \
+        "'$(printf '%s\n' "${login:-}" | head -n 1 | tr -d '\r')' after $waited s; answer $("$ENGINE" exec "$NAME" curl -sk -m 60 -H 'Content-Type: application/json' --data "{\"username\":\"tester\",\"password\":\"$owner_password\"}" https://127.0.0.1/api/auth/login 2>&1 | tr '\n' ' ' | cut -c1-200); progress $("$ENGINE" exec "$NAME" curl -sk -m 30 https://127.0.0.1/api/backup/setup/restore/progress 2>&1 | tr '\n' ' ' | cut -c1-400); system $("$ENGINE" exec "$NAME" curl -sk -m 30 https://127.0.0.1/api/system 2>&1 | tr '\n' ' ' | cut -c1-200)"
+fi
+waited=0
+while [ "$waited" -lt 300 ] && ! record | grep -q '"UGW3"'; do
+    sleep 10
+    waited=$((waited + 10))
+done
+if record | grep -q '"UGW3"'; then
+    result PASS "the manager records the restored gateway" "$(record)"
+else
+    result FAIL "the manager records the restored gateway" "'$(record)' after $waited s"
 fi
 
 echo "RESULT $FAILED failed"

@@ -27,6 +27,7 @@ use tungstenite::http::HeaderValue;
 
 use crate::devices;
 use crate::error::{Context, Error, Result};
+use crate::legacy;
 use crate::log;
 use crate::system::Mounts;
 use crate::ucp4::{self, Body, Decoder, Message};
@@ -153,7 +154,8 @@ fn connect(token: &str) -> Result<Socket> {
     Ok(socket)
 }
 
-fn now_ms() -> Result<u64> {
+/// The time since the Unix epoch, in milliseconds.
+pub(crate) fn now_ms() -> Result<u64> {
     let since = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .context(|| "read the clock".to_string())?;
@@ -237,7 +239,8 @@ pub const REQUESTED_BUILD: &str = "requested-build.json";
 /// Where a reset asked for from UniFi OS's UI waits for the next start.
 pub const RESET_REQUESTED: &str = "reset-requested.json";
 
-fn write_json(path: &Path, value: &Value) -> Result<()> {
+/// Writes `value` to `path` through a partial file renamed into place.
+pub(crate) fn write_json(path: &Path, value: &Value) -> Result<()> {
     let bytes = serde_json::to_vec_pretty(value).context(|| format!("write {}", path.display()))?;
     let partial = path.with_extension("json.partial");
     fs::write(&partial, bytes).context(|| format!("write {}", partial.display()))?;
@@ -325,13 +328,23 @@ fn request(
                 .to_string(),
         ),
         "restart" | "poweroff" => Ok((json!({}), Then::EndContainer)),
-        "hasLegacyNet" => Ok((json!({"hasLegacyNet": false}), Then::Continue)),
-        "legacyNetBackup" => Ok((
-            json!({"backupCreated": false,
-                "error": "importing a classic controller's backup is not available in this image yet; restore it in UniFi Network"}),
-            Then::Continue,
-        )),
+        "hasLegacyNet" => legacy::available(appdata)
+            .map(|has| (json!({"hasLegacyNet": has}), Then::Continue))
+            .map_err(|error| error.to_string()),
+        "legacyNetBackup" => Ok((legacy_backup(appdata), Then::Continue)),
         other => Err(format!("{other} has no handler in this manager")),
+    }
+}
+
+/// The answer to setup's request for the classic controller's backup:
+/// whether it now waits where setup restores it from, and if not, why.
+fn legacy_backup(appdata: &Path) -> Value {
+    match legacy::backup_for_setup(appdata) {
+        Ok(()) => json!({"backupCreated": true}),
+        Err(error) => {
+            log(&format!("manager: legacyNetBackup: {error}"));
+            json!({"backupCreated": false, "error": error.to_string()})
+        }
     }
 }
 
@@ -397,6 +410,11 @@ fn respond(appdata: &Path, message: &Message) -> Result<Option<(Message, Then)>>
         }
         Some("event") => {
             let name = field("name").ok_or_else(|| Error::new("an event names no name"))?;
+            if name == "setupCompleted"
+                && let Err(error) = legacy::setup_finished(appdata)
+            {
+                log(&format!("manager: setupCompleted: {error}"));
+            }
             record_event(appdata, name, &message.body)?;
             Ok(None)
         }
@@ -543,6 +561,29 @@ mod tests {
             body: Body::Json(json!({"name": "network", "updates": {}})),
         };
         assert!(!reports_network(&request));
+    }
+
+    #[test]
+    fn offers_the_backup_in_import_to_setup_until_setup_finishes() {
+        let appdata = crate::scratch::folder("has-legacy-net");
+        let ask = || {
+            let request = Message {
+                header: json!({"id": "l1", "type": "request", "action": "hasLegacyNet", "timestamp": 1}),
+                body: Body::Json(json!({})),
+            };
+            respond(&appdata, &request).unwrap().unwrap().0.body
+        };
+        assert_eq!(ask(), Body::Json(json!({"hasLegacyNet": false})));
+        fs::create_dir_all(appdata.join("import")).unwrap();
+        fs::write(appdata.join("import").join("controller.unf"), b"backup").unwrap();
+        assert_eq!(ask(), Body::Json(json!({"hasLegacyNet": true})));
+        let finished = Message {
+            header: json!({"id": "l2", "type": "event", "name": "setupCompleted", "timestamp": 1}),
+            body: Body::Json(json!({"owner": {}, "ubicAuth": "token"})),
+        };
+        assert!(respond(&appdata, &finished).unwrap().is_none());
+        assert_eq!(ask(), Body::Json(json!({"hasLegacyNet": false})));
+        assert!(!appdata.join("uos-setupCompleted.json").exists());
     }
 
     #[test]

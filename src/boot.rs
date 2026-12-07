@@ -1216,6 +1216,7 @@ fn install_manager(appdata: &Path) -> Result<()> {
         ("UNIFIOS_APPDATA", Some(appdata.display().to_string())),
         ("UOS_VERSION", setting("UOS_VERSION")?),
         ("UOS_INSTALLER_URL", setting("UOS_INSTALLER_URL")?),
+        ("UNIFIOS_IMPORT_FILE", setting("UNIFIOS_IMPORT_FILE")?),
     ];
     for (name, value) in settings {
         let Some(value) = value else {
