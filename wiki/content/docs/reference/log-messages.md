@@ -3,7 +3,9 @@ title: Log Messages
 weight: 4
 ---
 
-The lines a start writes, in the order it writes them. Each begins with `unifios:`; a warning adds `warning:`, and an error, which stops the container, `error:`. UniFi OS's own output follows the last line. Values in angle brackets vary.
+The lines a start writes, in the order it writes them. A banner comes first: the UniFi OS wordmark, then `docker-unifios` with the image's tag (`local build` for an image built from source), its author and its repository. Each line after it begins with `unifios:`; a warning adds `warning:`, and an error, which stops the container, `error:`. UniFi OS's own output follows the last line. Values in angle brackets vary.
+
+Each line is colored by what it reports: an error red, a warning yellow, the firewall's lines and a finished step (the installer verified, the build unpacked, UniFi OS starting) green, and the rest blue. `UNIFIOS_COLOR=never` or `NO_COLOR` writes them plain, and `UNIFIOS_COLOR=auto` colors them only when the container has a terminal ([Environment Variables](../environment-variables/)).
 
 ## Settings and the build
 
@@ -11,7 +13,8 @@ Every setting is checked before anything changes, so these come first.
 
 | Message | Meaning |
 |---|---|
-| `error: UNIFIOS_FIREWALL is true or false, not "<value>"`, and the same for `UNIFIOS_ALLOW_8443` and `UNIFIOS_ALLOW_DOWNGRADE` | |
+| `error: UNIFIOS_COLOR is always, auto or never, not "<value>"` | written plain, before the banner |
+| `error: UNIFIOS_FIREWALL is true or false, not "<value>"`, and the same for `UNIFIOS_ALLOW_8443`, `UNIFIOS_ALLOW_DOWNGRADE` and `UNIFIOS_ALLOW_DEVICE_LOSS` | |
 | `error: UOS_SYSTEM_IP "<value>" is not a host name or address` | only letters, digits, `.`, `-` and `:` are taken |
 | `error: UOS_UUID <value> is not a version 5 UUID` | |
 | `error: UOS_VERSION is latest, stable or a version such as 5.1.42: version <value>: <reason>` | |

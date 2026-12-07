@@ -30,11 +30,92 @@ mod zipread;
 
 use std::path::Path;
 use std::process::ExitCode;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use error::{Error, Result};
 
+/// Whether log lines and the banner are written in color, as the start
+/// decides from UNIFIOS_COLOR and NO_COLOR. The manager, the relay and
+/// record-devices write to the journal and stay plain.
+static COLORED: AtomicBool = AtomicBool::new(false);
+
+const RESET: &str = "\x1b[0m";
+const RED: &str = "\x1b[31m";
+const GREEN: &str = "\x1b[32m";
+const YELLOW: &str = "\x1b[33m";
+const BLUE: &str = "\x1b[34m";
+const CYAN: &str = "\x1b[36m";
+const BRIGHT_BLUE: &str = "\x1b[94m";
+const BOLD_WHITE: &str = "\x1b[1;37m";
+
+/// Lines that report a finished step, colored as successes.
+const FINISHED: [&str; 3] = [
+    "installer verified",
+    " is unpacked",
+    "starting UniFi OS Server",
+];
+
+pub fn set_colored(colored: bool) {
+    COLORED.store(colored, Ordering::Relaxed);
+}
+
+/// The color of a log line: errors red, warnings yellow, the firewall and
+/// finished steps green, the rest blue.
+fn color_of(message: &str) -> &'static str {
+    if message.starts_with("error:") {
+        RED
+    } else if message.starts_with("warning:") {
+        YELLOW
+    } else if message.starts_with("firewall:") || FINISHED.iter().any(|step| message.contains(step))
+    {
+        GREEN
+    } else {
+        BLUE
+    }
+}
+
 pub fn log(message: &str) {
-    eprintln!("unifios: {message}");
+    if COLORED.load(Ordering::Relaxed) {
+        eprintln!("{}unifios: {message}{RESET}", color_of(message));
+    } else {
+        eprintln!("unifios: {message}");
+    }
+}
+
+/// "UniFi OS" in figlet's standard letters.
+const WORDMARK: [&str; 5] = [
+    r" _   _         _  _____  _      ___   ____",
+    r"| | | | _ __  (_)|  ___|(_)    / _ \ / ___|",
+    r"| | | || '_ \ | || |_   | |   | | | |\___ \",
+    r"| |_| || | | || ||  _|  | |   | |_| | ___) |",
+    r" \___/ |_| |_||_||_|    |_|    \___/ |____/",
+];
+
+/// The image tag the release build gives, or "local build".
+fn image_tag() -> &'static str {
+    match option_env!("UNIFIOS_IMAGE_TAG") {
+        Some(tag) if !tag.is_empty() => tag,
+        Some(_) | None => "local build",
+    }
+}
+
+/// The banner a start writes before its first log line: the wordmark, the
+/// image, what it is, its author and where it lives.
+pub fn banner() {
+    let (art, name, link, reset) = if COLORED.load(Ordering::Relaxed) {
+        (BRIGHT_BLUE, BOLD_WHITE, CYAN, RESET)
+    } else {
+        ("", "", "", "")
+    };
+    for row in WORDMARK {
+        eprintln!("{art}{row}{reset}");
+    }
+    eprintln!();
+    eprintln!(" {name}docker-unifios {}{reset}", image_tag());
+    eprintln!(" UniFi OS Server in one container");
+    eprintln!(" by Mark Newton, Variably Constant");
+    eprintln!(" {link}github.com/MarkusMcNugen/docker-unifios{reset}");
+    eprintln!();
 }
 
 fn verify(args: &[String]) -> Result<()> {
@@ -93,6 +174,32 @@ fn main() -> ExitCode {
             log(&format!("error: {error}"));
             ExitCode::FAILURE
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn colors_each_line_by_what_it_reports() {
+        assert_eq!(color_of("error: UOS_VERSION is latest, stable or ..."), RED);
+        assert_eq!(
+            color_of("warning: UniFi Network's adopted devices ..."),
+            YELLOW
+        );
+        assert_eq!(color_of("firewall: inbound tcp 80, 443 are open"), GREEN);
+        assert_eq!(color_of("installer verified: 757100887 bytes"), GREEN);
+        assert_eq!(
+            color_of("UniFi OS Server 6.0.24 is unpacked: 1 entries"),
+            GREEN
+        );
+        assert_eq!(
+            color_of("starting UniFi OS Server 6.0.24 with /sbin/init"),
+            GREEN
+        );
+        assert_eq!(color_of("cgroup tree ready in the Private namespace"), BLUE);
+        assert!(WORDMARK.iter().all(|row| row.is_ascii()));
     }
 }
 

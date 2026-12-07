@@ -102,7 +102,7 @@ start() {
         *) echo "CGROUP_MODE is podman or docker" >&2; return 1 ;;
     esac
     "$ENGINE" run -d --name "$NAME" --hostname unifios-test --network "$NET" "$@" --cap-add NET_ADMIN --cap-add NET_RAW \
-        -v "$WORK/appdata:/unifios" -e UOS_VERSION="$version" "$TAG" >/dev/null
+        -v "$WORK/appdata:/unifios" -e UOS_VERSION="$version" -e UNIFIOS_COLOR=never "$TAG" >/dev/null
 }
 
 # remove_container: stops the container as Docker and Unraid stop one,

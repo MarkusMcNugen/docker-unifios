@@ -27,11 +27,14 @@
 # with UNIFIOS_DEBIAN_UPDATES=none that must install no Debian update and,
 # with UNIFIOS_ALLOW_8443=true, must let tcp 8443 answer from another container,
 # and one with UNIFIOS_DEBIAN_UPDATES=latest that must install Debian's newest
-# fixes and still leave setuid bits only on sudo and D-Bus's helper. Last, two
-# starts in a helper's network namespace that holds an ipvlan interface: one
-# that must add tc's ct action to its ingress, and one where that is taken
-# beforehand, which must write the stateless reply rules, get answers from
-# outside, and still open a new connection only on a published port.
+# fixes and still leave setuid bits only on sudo and D-Bus's helper. Last, a
+# start in a helper's network namespace that holds an ipvlan interface, with
+# UNIFIOS_COLOR=always, that must add tc's ct action to its ingress and write
+# the banner and its lines in color; two short starts with UNIFIOS_COLOR=auto
+# that must color their lines with a terminal and only then; and a start on
+# that interface with its ingress taken beforehand, which must write the
+# stateless reply rules, get answers from outside, and still open a new
+# connection only on a published port.
 # Prints PASS, FAIL and INFO lines; the containers, the test network, the
 # image and the work folder are removed on every exit path.
 # A wait that passes its bound is a FAIL: 1800 s for an unpack, 900 s for
@@ -77,8 +80,8 @@ case $ENGINE in podman | docker) ;; *) echo "ENGINE is podman or docker" >&2; ex
 cleanup() {
     # One name per call: podman removes nothing when any name it is given is
     # unknown.
-    for name in "$NAME" "$NAME-closed" "$NAME-nonet" "$NAME-ipvlan" "$NAME-keeper"; do
-        "$ENGINE" rm -f "$name" >/dev/null 2>&1
+    for name in "$NAME" "$NAME-closed" "$NAME-nonet" "$NAME-color" "$NAME-ipvlan" "$NAME-keeper"; do
+        "$ENGINE" rm -f -v "$name" >/dev/null 2>&1
     done
     "$ENGINE" network rm "$NET" >/dev/null 2>&1
     "$ENGINE" rmi -f "$TAG" "$SYSTEM_TAG" >/dev/null 2>&1
@@ -149,7 +152,7 @@ start() {
     "$ENGINE" run -d --name "$NAME" --hostname unifios-test --network "$NET" "$@" --cap-add NET_ADMIN --cap-add NET_RAW \
         -v "$WORK/appdata:/unifios" -e UOS_VERSION="$VERSION" \
         -e UNIFIOS_ALLOW_DOWNGRADE="${ALLOW_DOWNGRADE:-}" -e UNIFIOS_DEBIAN_UPDATES="${DEBIAN_UPDATES:-}" \
-        -e UNIFIOS_ALLOW_8443="${ALLOW_8443:-}" "$TAG" >/dev/null
+        -e UNIFIOS_ALLOW_8443="${ALLOW_8443:-}" -e UNIFIOS_COLOR="${COLOR:-never}" "$TAG" >/dev/null
 }
 
 # remove_container: stops the container as Docker and Unraid stop one,
@@ -634,13 +637,14 @@ start_on_ipvlan() {
     esac
     "$ENGINE" run -d --name "$NAME" --network "container:$NAME-ipvlan" "$@" --cap-add NET_ADMIN --cap-add NET_RAW \
         -v "$WORK/appdata:/unifios" -e UOS_VERSION="$VERSION" -e UNIFIOS_ALLOW_DOWNGRADE="${ALLOW_DOWNGRADE:-}" \
-        -e UNIFIOS_DEBIAN_UPDATES=none "$TAG" >/dev/null
+        -e UNIFIOS_DEBIAN_UPDATES=none -e UNIFIOS_COLOR="${COLOR:-never}" "$TAG" >/dev/null
 }
 
 # A container that stays on the test network through both ipvlan starts keeps
 # rootless podman's network namespace in place between them.
 "$ENGINE" run -d --name "$NAME-keeper" --network "$NET" "$PROBE" sleep 7200 >/dev/null
 remove_container
+COLOR=always
 if start_on_ipvlan && wait_log 'starting UniFi OS Server' 1800 \
     && "$ENGINE" logs "$NAME" 2>&1 | grep -q 'ipv0 (ipvlan) can carry .* so tc.s ct action tracks them again' \
     && "$ENGINE" exec "$NAME-ipvlan" tc filter show dev ipv0 ingress 2>/dev/null | grep -q 'ct zone 0 pipe'; then
@@ -648,10 +652,42 @@ if start_on_ipvlan && wait_log 'starting UniFi OS Server' 1800 \
         "$("$ENGINE" exec "$NAME-ipvlan" tc filter show dev ipv0 ingress 2>/dev/null | grep -E 'matchall|action order' | tr '\n' ' ')"
 else
     result FAIL "on an ipvlan interface, the start adds tc's ct action to its ingress" \
-        "$("$ENGINE" logs "$NAME-ipvlan" 2>&1 | tail -n 1); $("$ENGINE" logs "$NAME" 2>&1 | grep -E 'firewall|^unifios: error' | tail -n 2 | tr '\n' ' ')"
+        "$("$ENGINE" logs "$NAME-ipvlan" 2>&1 | tail -n 1); $("$ENGINE" logs "$NAME" 2>&1 | grep -E 'firewall|unifios: error' | tail -n 2 | tr '\n' ' ')"
+fi
+
+escape=$(printf '\033')
+if "$ENGINE" logs "$NAME" 2>&1 | grep -q 'docker-unifios ' \
+    && "$ENGINE" logs "$NAME" 2>&1 | grep -q -F '| |_| || | | |' \
+    && "$ENGINE" logs "$NAME" 2>&1 | grep -q "${escape}\[32munifios: firewall: inbound"; then
+    result PASS "with UNIFIOS_COLOR=always, the start writes the banner and colors its lines" "the wordmark, the name, and the firewall line in green"
+else
+    result FAIL "with UNIFIOS_COLOR=always, the start writes the banner and colors its lines" \
+        "$("$ENGINE" logs "$NAME" 2>&1 | head -n 8 | tr '\n' ' ' | cut -c1-300)"
+fi
+
+# color_probe [run options]: starts the image with UNIFIOS_COLOR=auto and a
+# version below the floor, which stops the start right after the banner, and
+# prints what it wrote.
+color_probe() {
+    "$ENGINE" rm -f -v "$NAME-color" >/dev/null 2>&1
+    "$ENGINE" run -d "$@" --name "$NAME-color" --network none -e UOS_VERSION=1.2.3 -e UNIFIOS_COLOR=auto "$TAG" >/dev/null || return 1
+    "$ENGINE" wait "$NAME-color" >/dev/null 2>&1
+    "$ENGINE" logs "$NAME-color" 2>&1
+}
+with_tty=$(color_probe -t)
+without_tty=$(color_probe)
+"$ENGINE" rm -f -v "$NAME-color" >/dev/null 2>&1
+if printf '%s\n' "$with_tty" | grep -q "${escape}\[31munifios: error: " \
+    && printf '%s\n' "$without_tty" | grep -q '^unifios: error: ' \
+    && ! printf '%s\n' "$without_tty" | grep -q "$escape"; then
+    result PASS "with UNIFIOS_COLOR=auto, the start colors its lines only on a terminal" "the error in red with -t, plain without"
+else
+    result FAIL "with UNIFIOS_COLOR=auto, the start colors its lines only on a terminal" \
+        "with -t: $(printf '%s\n' "$with_tty" | grep 'error' | head -n 1 | cat -v | cut -c1-160); without: $(printf '%s\n' "$without_tty" | grep 'error' | head -n 1 | cat -v | cut -c1-160)"
 fi
 
 remove_container
+COLOR=""
 if start_on_ipvlan occupy && wait_log 'starting UniFi OS Server' 1800 \
     && "$ENGINE" logs "$NAME" 2>&1 | grep -q 'ipv0 (ipvlan) can carry .* could not be added (ipv0: .*), so replies pass by rule'; then
     result PASS "where tc's ct action cannot be added, the start writes the stateless reply rules" \

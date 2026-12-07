@@ -162,6 +162,7 @@ jobs:
           context: .
           push: true
           platforms: linux/amd64
+          build-args: UNIFIOS_IMAGE_TAG=${{ steps.tag.outputs.tag }}
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
           provenance: mode=max

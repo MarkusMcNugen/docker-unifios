@@ -9,7 +9,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::convert::Infallible;
 use std::ffi::OsString;
 use std::fs;
-use std::io;
+use std::io::{self, IsTerminal};
 use std::os::unix::fs::{PermissionsExt, chown, symlink};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -235,6 +235,30 @@ fn check_uuid(given: &str) -> Result<()> {
         Err(Error::new(format!(
             "UOS_UUID {given} is not a version 5 UUID"
         )))
+    }
+}
+
+/// Whether the start writes in color: UNIFIOS_COLOR is always (the default),
+/// auto, for when stderr is a terminal, or never. NO_COLOR, set and not
+/// empty, turns color off whatever UNIFIOS_COLOR says.
+fn colored() -> Result<bool> {
+    if setting("NO_COLOR")?.is_some() {
+        return Ok(false);
+    }
+    color_mode(
+        setting("UNIFIOS_COLOR")?.as_deref(),
+        io::stderr().is_terminal(),
+    )
+}
+
+fn color_mode(value: Option<&str>, terminal: bool) -> Result<bool> {
+    match value.map(str::to_ascii_lowercase).as_deref() {
+        None | Some("always") => Ok(true),
+        Some("auto") => Ok(terminal),
+        Some("never") => Ok(false),
+        Some(other) => Err(Error::new(format!(
+            "UNIFIOS_COLOR is always, auto or never, not {other:?}"
+        ))),
     }
 }
 
@@ -1249,6 +1273,8 @@ fn major_of(version: &str) -> Result<u32> {
 }
 
 pub fn run() -> Result<Infallible> {
+    crate::set_colored(colored()?);
+    crate::banner();
     check_settings()?;
     let debian_mode = debian::mode(setting("UNIFIOS_DEBIAN_UPDATES")?.as_deref())?;
     let mut build = catalog::choose(
@@ -1713,6 +1739,16 @@ mod tests {
         old.version = "5.1.42".to_string();
         assert!(check_bundled_network(&silent, &old, Some(&limit), false).is_ok());
         fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn colors_always_unless_told_otherwise() {
+        assert!(color_mode(None, false).unwrap());
+        assert!(color_mode(Some("ALWAYS"), false).unwrap());
+        assert!(color_mode(Some("auto"), true).unwrap());
+        assert!(!color_mode(Some("auto"), false).unwrap());
+        assert!(!color_mode(Some("never"), true).unwrap());
+        assert!(color_mode(Some("sometimes"), true).is_err());
     }
 
     #[test]

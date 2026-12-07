@@ -4,6 +4,8 @@
 
 FROM docker.io/library/rust:1.100.0-alpine3.24@sha256:8d0e82abfdf9a38071e07cabc5afba4ddbe077631a80e4e742a760c38beadc33 AS build
 ARG TARGETARCH
+# The release's tag, which the start's banner names; empty in a local build.
+ARG UNIFIOS_IMAGE_TAG=
 WORKDIR /src
 COPY Cargo.toml Cargo.lock rust-toolchain.toml ./
 COPY --chmod=0755 tools/build/rustc-host-dynamic.sh /usr/local/bin/rustc-host-dynamic
