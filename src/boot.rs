@@ -243,6 +243,25 @@ fn check_settings() -> Result<()> {
     Ok(())
 }
 
+/// Refuses an appdata folder that other users cannot pass through: UniFi
+/// OS's services run as users of their own and reach their data through it.
+/// A folder that does not exist yet is left to the layout.
+fn check_appdata_mode(appdata: &Path) -> Result<()> {
+    let meta = match fs::metadata(appdata) {
+        Ok(meta) => meta,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(Error::new(format!("{}: {error}", appdata.display()))),
+    };
+    let mode = meta.permissions().mode() & 0o7777;
+    if mode & 0o001 == 0 {
+        return Err(Error::new(format!(
+            "{} is mode {mode:04o}, so UniFi OS's services, which run as users of their own, cannot reach their data in it; run chmod 711 or chmod 755 on the host folder mapped to it",
+            appdata.display()
+        )));
+    }
+    Ok(())
+}
+
 /// The UOS_UUID this install keeps: the one Ubiquiti's entrypoint saved in
 /// /data/uos_uuid, else UOS_UUID from the settings, else a new version 5
 /// UUID, the version UniFi Network requires.
@@ -905,13 +924,15 @@ pub fn run() -> Result<Infallible> {
         ));
     }
 
+    let appdata = appdata()?;
+    check_appdata_mode(&appdata)?;
+
     let mounts = Mounts::read()?;
     let mode = system::prepare_cgroups(&mounts)?;
     log(&format!(
         "cgroup tree ready in the {mode:?} namespace; SYS_ADMIN is dropped"
     ));
 
-    let appdata = appdata()?;
     apply_reset(&appdata, &mounts)?;
     use_requested_build(&appdata, &mut build)?;
 
@@ -1030,6 +1051,21 @@ mod tests {
         check_downgrade(&record, "5.1.42", true).unwrap();
         check_downgrade(&record, "6.0.24", false).unwrap();
         check_downgrade(&record, "6.1.3", false).unwrap();
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn refuses_an_appdata_folder_other_users_cannot_pass_through() {
+        let dir = crate::scratch::folder("appdata-mode");
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).unwrap();
+        let refused = check_appdata_mode(&dir).unwrap_err().to_string();
+        assert!(refused.contains("is mode 0700"), "{refused}");
+        assert!(refused.contains("chmod 711"), "{refused}");
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o711)).unwrap();
+        check_appdata_mode(&dir).unwrap();
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o755)).unwrap();
+        check_appdata_mode(&dir).unwrap();
+        check_appdata_mode(&dir.join("missing")).unwrap();
         fs::remove_dir_all(&dir).unwrap();
     }
 

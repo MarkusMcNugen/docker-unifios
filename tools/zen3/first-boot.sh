@@ -1,5 +1,6 @@
 #!/bin/sh
-# First-boot test of the docker-unifios image: build the image, start it on
+# First-boot test of the docker-unifios image: build the image, check that an
+# appdata folder at mode 700 is refused before anything changes, start it on
 # a test network of its own with NET_ADMIN, NET_RAW and appdata at
 # /unifios, its cgroup tree as CGROUP_MODE below sets up, wait for the
 # unpack and for systemd, then check systemd's bounding set, that Debian's
@@ -13,14 +14,18 @@
 # answers and every other one is dropped, that UniFi OS sets up a local owner
 # through its own setup request, a restart asked for in UniFi OS that the
 # manager must carry out by ending the container and that must not unpack
-# again, a recreate that must reuse the cached installer and keep the
-# machine ID and the journal's earlier boots, a marker naming another build
+# again, a recreate that must reuse the cached installer, keep the
+# machine ID and the journal's earlier boots, and make a snakeoil key of its
+# own, unlike the first start's, a marker naming another build
 # that must clean the root, a tampered cached installer and a tampered
 # cached Debian package that must be refused and fetched again, a recreate
 # with the older UOS_VERSION 6.0.21
 # that must be refused before anything changes, and one with
 # UNIFIOS_ALLOW_DOWNGRADE=true, with Debian's mirrors unreachable, that must
-# install it on Ubiquiti's packages and keep the machine ID.
+# install it on Ubiquiti's packages and keep the machine ID, then a recreate
+# with UNIFIOS_DEBIAN_UPDATES=none that must install no Debian update, and
+# one with UNIFIOS_DEBIAN_UPDATES=latest that must install Debian's newest
+# fixes and still leave setuid bits only on sudo and D-Bus's helper.
 # Prints PASS, FAIL and INFO lines; the container, the test network, the
 # image and the work folder are removed on every exit path.
 # A wait that passes its bound is a FAIL: 1800 s for an unpack, 900 s for
@@ -64,7 +69,7 @@ case $ENGINE in podman | docker) ;; *) echo "ENGINE is podman or docker" >&2; ex
 [ -d "$WORK_BASE" ] || { echo "WORK_BASE $WORK_BASE is not a folder" >&2; exit 2; }
 
 cleanup() {
-    "$ENGINE" rm -f "$NAME" >/dev/null 2>&1
+    "$ENGINE" rm -f "$NAME" "$NAME-closed" >/dev/null 2>&1
     "$ENGINE" network rm "$NET" >/dev/null 2>&1
     "$ENGINE" rmi -f "$TAG" "$SYSTEM_TAG" >/dev/null 2>&1
     [ "$ENGINE" = podman ] && podman unshare rm -rf "$WORK_BASE/unifios-boot-$$" 2>/dev/null
@@ -110,6 +115,11 @@ machine_id() {
     "$ENGINE" exec "$NAME" cat /etc/machine-id 2>/dev/null
 }
 
+# snakeoil_key: prints the SHA-256 of the container's snakeoil private key.
+snakeoil_key() {
+    "$ENGINE" exec "$NAME" sha256sum /etc/ssl/private/ssl-cert-snakeoil.key 2>/dev/null | cut -d ' ' -f 1
+}
+
 start() {
     case ${CGROUP_MODE:-podman} in
         podman) set -- --systemd=always -v "$WORK/journal:/var/log/journal" ;;
@@ -121,7 +131,7 @@ start() {
     fi
     "$ENGINE" run -d --name "$NAME" --hostname unifios-test --network "$NET" "$@" --cap-add NET_ADMIN --cap-add NET_RAW \
         -v "$WORK/appdata:/unifios" -e UOS_VERSION="$VERSION" \
-        -e UNIFIOS_ALLOW_DOWNGRADE="${ALLOW_DOWNGRADE:-}" "$TAG" >/dev/null
+        -e UNIFIOS_ALLOW_DOWNGRADE="${ALLOW_DOWNGRADE:-}" -e UNIFIOS_DEBIAN_UPDATES="${DEBIAN_UPDATES:-}" "$TAG" >/dev/null
 }
 
 # remove_container: stops the container as Docker and Unraid stop one,
@@ -148,6 +158,16 @@ fi
 
 "$ENGINE" network create "$NET" >/dev/null || { result FAIL "test network is created" "$ENGINE network create failed"; exit 1; }
 "$ENGINE" pull -q "$PROBE" >/dev/null || { result FAIL "probe image is pulled" "$ENGINE pull failed"; exit 1; }
+mkdir -p "$WORK/closed" && chmod 700 "$WORK/closed"
+"$ENGINE" run --name "$NAME-closed" --network "$NET" -v "$WORK/closed:/unifios" "$TAG" >"$WORK/closed.log" 2>&1
+refusal=$(grep -E 'is mode 0700, so UniFi OS' "$WORK/closed.log" | tail -n 1)
+if [ -n "$refusal" ] && [ -z "$(ls -A "$WORK/closed")" ]; then
+    result PASS "an appdata folder other users cannot pass through is refused before anything changes" "${refusal#unifios: }"
+else
+    result FAIL "an appdata folder other users cannot pass through is refused before anything changes" \
+        "$(tail -n 3 "$WORK/closed.log" | tr '\n' ' ')"
+fi
+"$ENGINE" rm -f "$NAME-closed" >/dev/null 2>&1
 start || { result FAIL "container starts" "$ENGINE run failed"; exit 1; }
 if wait_log 'starting UniFi OS Server' 1800; then
     result PASS "first start downloads, checks and unpacks" "$("$ENGINE" logs "$NAME" 2>&1 | grep -E 'unpacked:' | tail -n 1)"
@@ -189,11 +209,17 @@ else
 fi
 started=$("$ENGINE" logs "$NAME" 2>&1 | sed -n 's/^unifios: starting UniFi OS Server \([0-9.]*\) with .*/\1/p' | tail -n 1)
 case $(uname -m) in aarch64) platform=linux-arm64 ;; *) platform=linux-x64 ;; esac
-expected=$(python3 -I -c 'import json, sys
+if command -v python3 >/dev/null 2>&1; then
+    expected=$(python3 -I -c 'import json, sys
 for build in json.load(open(sys.argv[1]))["builds"]:
     if build["version"] == sys.argv[2] and build["platform"] == sys.argv[3]:
         for update in build["updates"]:
             print(update["package"], update["version"])' "$WORK/src/catalog/debian.json" "$started" "$platform")
+else
+    echo "INFO python3 is not on this host, so the expected Debian updates come from the start's log line"
+    expected=$("$ENGINE" logs "$NAME" 2>&1 | sed -n 's/^unifios: installed [0-9]* tested Debian updates: //p' \
+        | tail -n 1 | tr ',' '\n' | sed 's/^ *//')
+fi
 wrong=""
 count=0
 while read -r package version; do
@@ -217,6 +243,8 @@ if printf '%s\n' "$first_id" | grep -q -E '^[0-9a-f]{32}$'; then
 else
     result FAIL "the install has a machine ID" "'$first_id'"
 fi
+first_key=$(snakeoil_key)
+first_renewed=$("$ENGINE" logs "$NAME" 2>&1 | grep -c 'made this install its own snakeoil key')
 ping=""
 waited=0
 while [ "$waited" -lt 600 ]; do
@@ -252,6 +280,8 @@ else
     result FAIL "the discovery relay runs" \
         "$relay; $("$ENGINE" exec "$NAME" journalctl -u unifios-discovery-relay --no-pager -q 2>&1 | tail -n 3 | tr '\n' ' ')"
 fi
+"$ENGINE" exec "$NAME" sh -c 'findmnt -n /var/log/journal; df -h /var/log/journal; ls -la --time-style=full-iso /var/log/journal /var/log/journal/*/;
+    journalctl --header -q 2>&1 | grep -E "^(File path|State|Boot ID)"' 2>&1 | sed 's/^/INFO journal at the first boot: /'
 echo "INFO listening sockets:"
 "$ENGINE" exec "$NAME" ss -H -ltnup 2>/dev/null | awk '{print "INFO   " $1, $5}' | sort -u
 firewall=$("$ENGINE" logs "$NAME" 2>&1 | grep -E '^unifios: firewall: ' | tail -n 1)
@@ -368,6 +398,9 @@ else
     "$ENGINE" restart -t 120 "$NAME" >/dev/null 2>&1
 fi
 if wait_log 'is already unpacked' 300; then result PASS "a restart does not unpack again" "marker kept"; else result FAIL "a restart does not unpack again" "no 'already unpacked' line"; fi
+wait_systemd 900 || echo "INFO systemd after the restart: '$state' after $waited s"
+"$ENGINE" exec "$NAME" sh -c 'ls -la --time-style=full-iso /var/log/journal/*/; journalctl --list-boots --no-pager;
+    journalctl -b -o short-precise --no-pager -u systemd-journald -u systemd-journal-flush' 2>&1 | sed 's/^/INFO journal after the restart: /'
 
 remove_container
 start || { result FAIL "recreated container starts" "$ENGINE run failed"; exit 1; }
@@ -391,6 +424,16 @@ if [ -n "$first_id" ] && [ "$(machine_id)" = "$first_id" ]; then
     result PASS "a recreate keeps the machine ID" "$first_id"
 else
     result FAIL "a recreate keeps the machine ID" "'$(machine_id)' after '$first_id'"
+fi
+# Ubiquiti's image carries one snakeoil key for every install, so two unpacks
+# hold different keys only when each made its own.
+second_key=$(snakeoil_key)
+if [ "${first_renewed:-0}" -gt 0 ] && "$ENGINE" logs "$NAME" 2>&1 | grep -q 'made this install its own snakeoil key' \
+    && [ -n "$first_key" ] && [ -n "$second_key" ] && [ "$first_key" != "$second_key" ]; then
+    result PASS "each unpack makes the install its own snakeoil key" "$first_key, then $second_key"
+else
+    result FAIL "each unpack makes the install its own snakeoil key" \
+        "first '${first_key:-none}', after the recreate '${second_key:-none}'; $("$ENGINE" logs "$NAME" 2>&1 | grep -E 'snakeoil' | tail -n 1)"
 fi
 # as_owner COMMAND: runs a host command on files the container's root owns,
 # which under rootless podman belong to a mapped user.
@@ -467,6 +510,38 @@ if [ -n "$first_id" ] && [ "$(machine_id)" = "$first_id" ]; then
 else
     result FAIL "a version change keeps the machine ID" "'$(machine_id)' after '$first_id'"
 fi
+
+remove_container
+BLOCK_DEBIAN=""
+DEBIAN_UPDATES=none
+start || { result FAIL "container starts with UNIFIOS_DEBIAN_UPDATES=none" "$ENGINE run failed"; exit 1; }
+if wait_log 'starting UniFi OS Server' 1800 && ! "$ENGINE" logs "$NAME" 2>&1 | grep -q -E 'tested Debian updates|^unifios: dpkg: '; then
+    result PASS "UNIFIOS_DEBIAN_UPDATES=none starts UniFi OS on Ubiquiti's packages" \
+        "$("$ENGINE" logs "$NAME" 2>&1 | grep -E 'unpacked:' | tail -n 1)"
+else
+    result FAIL "UNIFIOS_DEBIAN_UPDATES=none starts UniFi OS on Ubiquiti's packages" \
+        "$("$ENGINE" logs "$NAME" 2>&1 | grep -E 'Debian|^unifios: error' | tail -n 2 | tr '\n' ' ')"
+fi
+wait_systemd 900 || result FAIL "systemd reaches a final state with UNIFIOS_DEBIAN_UPDATES=none" "'$state' after $waited s"
+
+remove_container
+DEBIAN_UPDATES=latest
+start || { result FAIL "container starts with UNIFIOS_DEBIAN_UPDATES=latest" "$ENGINE run failed"; exit 1; }
+if wait_log 'starting UniFi OS Server' 1800 \
+    && "$ENGINE" logs "$NAME" 2>&1 | grep -q "installed Debian's newest fixes, as UNIFIOS_DEBIAN_UPDATES is latest"; then
+    result PASS "UNIFIOS_DEBIAN_UPDATES=latest installs Debian's newest fixes" \
+        "$("$ENGINE" logs "$NAME" 2>&1 | grep -E 'cleared the setuid' | tail -n 1 | cut -c1-200)"
+else
+    result FAIL "UNIFIOS_DEBIAN_UPDATES=latest installs Debian's newest fixes" \
+        "$("$ENGINE" logs "$NAME" 2>&1 | grep -E 'Debian|^unifios: error' | tail -n 2 | tr '\n' ' ')"
+fi
+wait_systemd 900 || result FAIL "systemd reaches a final state with UNIFIOS_DEBIAN_UPDATES=latest" "'$state' after $waited s"
+setid=$("$ENGINE" exec "$NAME" find / -xdev -type f -perm /6000 2>/dev/null | sort | tr '\n' ' ')
+case $setid in
+    "/usr/bin/sudo /usr/lib/dbus-1.0/dbus-daemon-launch-helper ")
+        result PASS "after Debian's newest fixes, only sudo and D-Bus's helper keep setuid or setgid bits" "$setid" ;;
+    *) result FAIL "after Debian's newest fixes, only sudo and D-Bus's helper keep setuid or setgid bits" "${setid:-no answer}" ;;
+esac
 
 echo "RESULT $FAILED failed"
 [ "$FAILED" -eq 0 ]
