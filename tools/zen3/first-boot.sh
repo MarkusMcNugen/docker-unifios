@@ -1,6 +1,7 @@
 #!/bin/sh
 # First-boot test of the docker-unifios image: build the image, check that an
-# appdata folder at mode 700 is refused before anything changes, start it on
+# appdata folder at mode 700 and a container without a virtual eth0
+# (--network none) are refused before anything changes, start it on
 # a test network of its own with NET_ADMIN, NET_RAW and appdata at
 # /unifios, its cgroup tree as CGROUP_MODE below sets up, wait for the
 # unpack and for systemd, then check systemd's bounding set, that Debian's
@@ -15,7 +16,7 @@
 # through its own setup request, a restart asked for in UniFi OS that the
 # manager must carry out by ending the container and that must not unpack
 # again, a recreate that must reuse the cached installer, keep the
-# machine ID and the journal's earlier boots, and make a snakeoil key of its
+# machine ID and what the journal holds from before, and make a snakeoil key of its
 # own, unlike the first start's, a marker naming another build
 # that must clean the root, a tampered cached installer and a tampered
 # cached Debian package that must be refused and fetched again, a recreate
@@ -70,7 +71,7 @@ case $ENGINE in podman | docker) ;; *) echo "ENGINE is podman or docker" >&2; ex
 [ -d "$WORK_BASE" ] || { echo "WORK_BASE $WORK_BASE is not a folder" >&2; exit 2; }
 
 cleanup() {
-    "$ENGINE" rm -f "$NAME" "$NAME-closed" >/dev/null 2>&1
+    "$ENGINE" rm -f "$NAME" "$NAME-closed" "$NAME-nonet" >/dev/null 2>&1
     "$ENGINE" network rm "$NET" >/dev/null 2>&1
     "$ENGINE" rmi -f "$TAG" "$SYSTEM_TAG" >/dev/null 2>&1
     [ "$ENGINE" = podman ] && podman unshare rm -rf "$WORK_BASE/unifios-boot-$$" 2>/dev/null
@@ -114,6 +115,13 @@ wait_systemd() {
 # machine_id: prints the container's /etc/machine-id.
 machine_id() {
     "$ENGINE" exec "$NAME" cat /etc/machine-id 2>/dev/null
+}
+
+# marker_kept: whether the container's journal still holds the line this run
+# wrote at the first boot. Every start of a container shares the host kernel's
+# boot ID, so the journal's own boot list cannot count the starts.
+marker_kept() {
+    [ "$("$ENGINE" exec "$NAME" journalctl -t unifios-test --no-pager -q 2>/dev/null | grep -c "journal marker $$")" -gt 0 ]
 }
 
 # snakeoil_key: prints the SHA-256 of the container's snakeoil private key.
@@ -170,6 +178,16 @@ else
         "$(tail -n 3 "$WORK/closed.log" | tr '\n' ' ')"
 fi
 "$ENGINE" rm -f "$NAME-closed" >/dev/null 2>&1
+mkdir -p "$WORK/nonet"
+"$ENGINE" run --name "$NAME-nonet" --network none -v "$WORK/nonet:/unifios" "$TAG" >"$WORK/nonet.log" 2>&1
+refusal=$(grep -E 'no virtual network interface named eth0' "$WORK/nonet.log" | tail -n 1)
+if [ -n "$refusal" ] && [ -z "$(ls -A "$WORK/nonet")" ]; then
+    result PASS "a container without a virtual eth0 is refused before anything changes" "${refusal#unifios: }"
+else
+    result FAIL "a container without a virtual eth0 is refused before anything changes" \
+        "$(tail -n 3 "$WORK/nonet.log" | tr '\n' ' ')"
+fi
+"$ENGINE" rm -f "$NAME-nonet" >/dev/null 2>&1
 start || { result FAIL "container starts" "$ENGINE run failed"; exit 1; }
 if wait_log 'starting UniFi OS Server' 1800; then
     result PASS "first start downloads, checks and unpacks" "$("$ENGINE" logs "$NAME" 2>&1 | grep -E 'unpacked:' | tail -n 1)"
@@ -284,6 +302,7 @@ else
 fi
 "$ENGINE" exec "$NAME" sh -c 'findmnt -n /var/log/journal; df -h /var/log/journal; ls -la --time-style=full-iso /var/log/journal /var/log/journal/*/;
     journalctl --header -q 2>&1 | grep -E "^(File path|State|Boot ID)"' 2>&1 | sed 's/^/INFO journal at the first boot: /'
+echo "unifios-test journal marker $$" | "$ENGINE" exec -i "$NAME" systemd-cat -t unifios-test
 echo "INFO listening sockets:"
 "$ENGINE" exec "$NAME" ss -H -ltnup 2>/dev/null | awk '{print "INFO   " $1, $5}' | sort -u
 firewall=$("$ENGINE" logs "$NAME" 2>&1 | grep -E '^unifios: firewall: ' | tail -n 1)
@@ -412,12 +431,10 @@ else
     result FAIL "a recreated container reuses the cached installer" "$("$ENGINE" logs "$NAME" 2>&1 | grep -E '^unifios:' | tail -n 3 | tr '\n' ' ')"
 fi
 wait_systemd 900 || result FAIL "systemd reaches a final state after a recreate" "'$state' after $waited s"
-boots=$("$ENGINE" exec "$NAME" journalctl --list-boots --no-pager 2>/dev/null | grep -c -E '[0-9a-f]{32}')
-boots=${boots:-0}
-if [ "$boots" -ge 3 ]; then
-    result PASS "the persistent journal keeps the boots before a recreate" "$boots boots listed"
+if marker_kept; then
+    result PASS "the persistent journal keeps what was logged before a recreate" "the first boot's marker line is there"
 else
-    result FAIL "the persistent journal keeps the boots before a recreate" "$boots boots listed, 3 expected"
+    result FAIL "the persistent journal keeps what was logged before a recreate" "the first boot's marker line is gone"
     "$ENGINE" exec "$NAME" sh -c 'findmnt -n /var/log/journal; ls -laR /var/log/journal; journalctl --disk-usage;
         systemctl is-active systemd-journal-flush.service; journalctl --header -q 2>&1 | grep -E "^(File path|Machine ID|State)"' \
         2>&1 | sed 's/^/INFO journal: /'
@@ -511,6 +528,12 @@ if [ -n "$first_id" ] && [ "$(machine_id)" = "$first_id" ]; then
     result PASS "a version change keeps the machine ID" "$first_id"
 else
     result FAIL "a version change keeps the machine ID" "'$(machine_id)' after '$first_id'"
+fi
+if marker_kept; then
+    result PASS "the persistent journal keeps what was logged before a version change" "the first boot's marker line is there"
+else
+    result FAIL "the persistent journal keeps what was logged before a version change" \
+        "the first boot's marker line is gone; $("$ENGINE" exec "$NAME" journalctl --no-pager -q -o short-iso 2>/dev/null | head -n 1)"
 fi
 
 remove_container
