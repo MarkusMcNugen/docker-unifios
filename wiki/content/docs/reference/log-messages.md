@@ -23,6 +23,7 @@ Every setting is checked before anything changes, so these come first.
 | `error: the installer's file name holds no version; give an exact UOS_VERSION beside UOS_INSTALLER_URL` | |
 | `warning: UniFi OS Server <version> is below 5.0.8: ...; installing it because UOS_INSTALLER_URL names it` | |
 | `error: /unifios is mode <mode>, so UniFi OS's services, which run as users of their own, cannot reach their data in it; run chmod 711 or chmod 755 on the host folder mapped to it` | [How To Fix A Failure](../../how-to/fix-a-failure/#the-appdata-folders-mode) |
+| `error: this container has no virtual network interface named eth0, which UniFi OS takes its serial number from, ...` | [How To Fix A Failure](../../how-to/fix-a-failure/#no-virtual-eth0) |
 
 ## The cgroup tree
 
@@ -70,6 +71,9 @@ Every setting is checked before anything changes, so these come first.
 | `dpkg: <line>` | dpkg's own lines while it installs the build's tested Debian updates |
 | `installed <n> tested Debian updates: <package> <version>, ...` | [How The Container Works](../../explanation/how-the-container-works/) |
 | `cleared the setuid and setgid bits dpkg gave back to <n>: <paths>` | |
+| `moved <n> entries of UniFi Network's data from /var/lib/unifi to /data/unifi/data, ...` | a 5.x install's first start on a 6.x build ([How To Choose A Version](../../how-to/choose-a-version/#move-from-a-5x-build-to-a-6x-build)) |
+| `placed Ubiquiti's trixie updater at /persistent/migrate60/uof-updater, ...` | the same start; UniFi OS runs it to finish its migration |
+| `warning: /data/unifi/data already holds files, so UniFi Network's data stays in /var/lib/unifi` | nothing is moved over existing data |
 | `made this install its own snakeoil key and certificate` | Ubiquiti's image carries one pair for every install |
 | `warning: make-ssl-cert could not renew the snakeoil key (<status>); the image's own stays`, `warning: make-ssl-cert could not run (<reason>); the image's snakeoil key stays` | the start goes on |
 | `warning: none of the <n> tested Debian updates is installed, because <n> could not be had: <package> <version>: <reason>; ...` | UniFi OS starts on Ubiquiti's packages |

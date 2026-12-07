@@ -15,7 +15,8 @@ The image holds no Ubiquiti code. UniFi OS runs under systemd with SYS_ADMIN dro
 - The newest UniFi OS Server by default, release candidates included. `UOS_VERSION=stable` keeps to Ubiquiti's newest official release, and an exact version pins one.
 - No build below 5.0.8, the first fixed against CVE-2026-34908, CVE-2026-34909 and CVE-2026-34910, the login bypass to remote command execution in Ubiquiti's Security Advisory Bulletin 064.
 - Ubiquiti's installer is downloaded once, checked against the SHA-256 Ubiquiti publishes beside it, then unpacked with every ZIP entry's CRC and every image layer's digest checked. A cached installer that no longer matches is downloaded again.
-- An nftables firewall inside the container lets in the ports Ubiquiti's installer publishes, the web interface and device discovery, and drops the rest. Host networking is detected and gets no rules.
+- An nftables firewall inside the container lets in the ports Ubiquiti's installer publishes, the web interface and device discovery, and drops the rest. Host networking, which UniFi OS cannot run on, is refused at start.
+- A 5.x install asked for a 6.x build has UniFi Network's data moved to where 6.x keeps it, as Ubiquiti's installer does.
 - systemd runs without SYS_ADMIN, which the start uses once to make the container's cgroup tree writable. Only sudo and D-Bus's helper keep setuid bits, and Debian's daily apt timers are masked.
 - One appdata folder holds UniFi OS's data and the installer cache, across restarts, recreates and updates. Each install has a machine ID of its own.
 - An older build is refused over data a newer one has run on, unless `UNIFIOS_ALLOW_DOWNGRADE=true`.

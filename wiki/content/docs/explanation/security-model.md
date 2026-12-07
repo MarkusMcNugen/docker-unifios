@@ -27,7 +27,7 @@ The image is `FROM scratch` with two empty folders and the bootstrapper in it, a
 
 ## The firewall
 
-The table is written before UniFi OS starts, in the container's own network namespace, so a service UniFi OS listens with is closed from outside unless the installer publishes its port. [Ports](../../reference/ports/) lists what is open, and the rules in order. In a namespace that shows the host's network devices or other programs' sockets, such as host networking's, no rules are written, so the host's own firewall is never touched.
+The table is written before UniFi OS starts, in the container's own network namespace, so a service UniFi OS listens with is closed from outside unless the installer publishes its port. [Ports](../../reference/ports/) lists what is open, and the rules in order. In a namespace that shows the host's network devices or other programs' sockets, no rules are written, so the host's own firewall is never touched. Host networking itself is refused at start, since UniFi OS needs a virtual network interface named eth0.
 
 ## Identity
 

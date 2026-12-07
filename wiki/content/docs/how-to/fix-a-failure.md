@@ -9,6 +9,12 @@ A start that cannot go on writes a line beginning `unifios: error:` and stops th
 
 The line names the variable and the value it refused, such as `UNIFIOS_FIREWALL is true or false, not "yes"`. Correct the value in the container's settings and start it again; [Environment Variables](../../reference/environment-variables/) lists what each one accepts. Nothing has changed at this point.
 
+## No virtual eth0
+
+`this container has no virtual network interface named eth0, ...`: UniFi OS takes its serial number from a virtual network interface named eth0, which Docker's bridge, macvlan and ipvlan networks give a container and host networking and `--network none` do not. Start the container on one of those networks, such as Unraid's br0. Nothing has changed at this point.
+
+A container moved to another network while it runs is left with an interface named eth1, and UniFi OS then stops at every start with `Invalid MAC address:` in its journal. Restart the container, which names the interface eth0 again, and change a container's network only while it is stopped.
+
 ## The cgroup tree
 
 `remount the container's cgroup tree read-write (start the container with --cap-add SYS_ADMIN, ...)`: the container runs in its own cgroup namespace without SYS_ADMIN. Start it with both:

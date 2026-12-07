@@ -43,4 +43,4 @@ On Docker's bridge, a port answers on the host only where it is published with `
 
 On a macvlan or ipvlan network, such as Unraid's br0, the container has an address of its own on the LAN, and every open port answers there without `-p`.
 
-With host networking, the container shares the host's network namespace. The start sees the host's network devices or other programs' sockets in it, writes no rules and says so in the log, so the host's own firewall is never touched.
+Host networking is not supported. UniFi OS takes its serial number from a virtual network interface named eth0, which a host's own network interface is not, so the start stops with a message naming the networks to use instead. The firewall also writes no rules in a network namespace that shows the host's network devices or other programs' sockets, so the host's own firewall is never touched.

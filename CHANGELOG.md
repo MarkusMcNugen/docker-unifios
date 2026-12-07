@@ -13,3 +13,6 @@
 - `UNIFIOS_DEBIAN_UPDATES=none` keeps Ubiquiti's packages as shipped, and `latest` installs Debian's newest fixes at each start.
 - An appdata folder other users cannot pass through, such as mode 700, is refused at start with the fix, instead of UniFi OS failing on it.
 - Each install makes its own snakeoil key and certificate, where Ubiquiti's image carries one pair for every install.
+- A container without a virtual eth0, as under host networking or `--network none`, is refused at start with the fix, instead of UniFi OS failing on "Invalid MAC address:".
+- Moving from a 5.x build to a 6.x build moves UniFi Network's data from `/var/lib/unifi` to `/data/unifi/data` and lets UniFi OS finish its own migration, as Ubiquiti's installer does.
+- 6.x builds get the APP_VERSION their entrypoint expects, so UniFi OS reads its version as Ubiquiti's own setup gives it.

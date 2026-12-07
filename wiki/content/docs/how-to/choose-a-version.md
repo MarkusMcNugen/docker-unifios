@@ -22,6 +22,10 @@ No build below 5.0.8 is offered. 5.0.8 is the first fixed against CVE-2026-34908
 
 The new container's first start takes the installer from `cache/installers` when an earlier start downloaded it, or else downloads it, checks it and unpacks it. The appdata volume keeps UniFi OS's data through the change.
 
+## Move from a 5.x build to a 6.x build
+
+5.x builds keep UniFi Network's data in `/var/lib/unifi`, and 6.x builds in `/data/unifi/data`. When the data last ran a 5.x build and the container is recreated with a 6.x one, the start moves Network's data to the new folder and puts Ubiquiti's own updater where UniFi OS finishes its migration, as Ubiquiti's installer does; the log names both steps. A network made in UniFi Network on 5.1.42 is there on 6.0.24.
+
 ## Install a build the catalog does not list
 
 `UOS_INSTALLER_URL` names an installer on Ubiquiti's download servers, such as one from a release post on Ubiquiti's community site:
