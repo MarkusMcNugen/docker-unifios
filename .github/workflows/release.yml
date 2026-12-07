@@ -1,0 +1,199 @@
+name: Release
+
+# Refreshes, tests and publishes the image. Every day the catalog is read
+# again from Ubiquiti's release posts, and every Monday the tested Debian
+# snapshot is rebuilt too. When either changed, or on a manual run, the
+# refreshed tree is tested on the self-hosted zen3 runner, then committed,
+# tagged with the date and published. A run that changed nothing publishes
+# nothing.
+on:
+  schedule:
+    - cron: "17 5 * * *"
+    - cron: "43 4 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+# Actions are pinned to commit SHAs.
+jobs:
+  refresh:
+    runs-on: ubuntu-24.04
+    outputs:
+      base: ${{ steps.refresh.outputs.base }}
+      changed: ${{ steps.refresh.outputs.changed }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Read Ubiquiti's releases into the catalog
+        run: python3 -I scripts/uos-releases.py catalog/uos.json
+      - name: Rebuild the tested Debian snapshot
+        if: github.event_name == 'workflow_dispatch' || github.event.schedule == '43 4 * * 1'
+        run: python3 -I scripts/debian-snapshot.py catalog/uos.json catalog/debian.json
+      - name: What changed
+        id: refresh
+        run: |
+          echo "base=$(git rev-parse HEAD)" >>"$GITHUB_OUTPUT"
+          if git diff --quiet -- catalog; then
+            echo "the catalog is unchanged"
+            echo "changed=false" >>"$GITHUB_OUTPUT"
+          else
+            git diff --stat -- catalog
+            echo "changed=true" >>"$GITHUB_OUTPUT"
+          fi
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: catalog
+          path: catalog/
+          retention-days: 7
+
+  # The self-hosted runner on zen3 takes only this workflow's scheduled and
+  # manual runs; the repository holds every outside pull request's workflow
+  # until the owner approves it. Each step takes zen3 alone through
+  # zen3_lease.py, which waits for any run already there and starts nothing
+  # beside it.
+  test:
+    needs: refresh
+    if: needs.refresh.outputs.changed == 'true' || github.event_name == 'workflow_dispatch'
+    runs-on: [self-hosted, zen3]
+    timeout-minutes: 360
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.refresh.outputs.base }}
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: catalog
+          path: catalog
+      - name: Source tarball of the refreshed tree
+        run: |
+          git add -A catalog
+          git archive --format=tar.gz "$(git write-tree)" >"$RUNNER_TEMP/source.tar.gz"
+          sha256sum "$RUNNER_TEMP/source.tar.gz"
+      - name: Build test
+        run: python3 "$HOME/zen3_lease.py" run --who github-release-build -- sh tools/zen3/build-test.sh "$RUNNER_TEMP/source.tar.gz"
+      - name: Static checks
+        run: python3 "$HOME/zen3_lease.py" run --who github-release-static -- sh tools/security/static.sh "$RUNNER_TEMP/source.tar.gz"
+      - name: First boot with the security scans
+        env:
+          SECURITY_REPORTS: ${{ runner.temp }}/reports
+        run: python3 "$HOME/zen3_lease.py" run --who github-release-first-boot -- sh tools/zen3/first-boot.sh "$RUNNER_TEMP/source.tar.gz"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: security-reports
+          path: ${{ runner.temp }}/reports
+          retention-days: 30
+
+  # The release commit holds exactly the tree the test ran against: the push
+  # fails when the default branch has moved since, and nothing is published.
+  publish:
+    needs: [refresh, test]
+    runs-on: ubuntu-24.04
+    # The Docker Hub credentials are secrets of this environment.
+    environment: DockerHub
+    permissions:
+      contents: write
+      packages: write
+    env:
+      DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+    outputs:
+      tag: ${{ steps.tag.outputs.tag }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.refresh.outputs.base }}
+          fetch-depth: 0
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: catalog
+          path: catalog
+      - name: Commit the refresh, tag it with the date and push both
+        id: tag
+        env:
+          BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          if ! git diff --quiet -- catalog; then
+            git add catalog
+            git commit -q -m "Refresh the catalog from Ubiquiti's release posts and Debian's archive"
+          fi
+          day=$(date -u +%Y.%m.%d)
+          tag=$day
+          n=1
+          while git rev-parse -q --verify "refs/tags/$tag" >/dev/null; do
+            n=$((n + 1))
+            tag="$day.$n"
+          done
+          git tag "$tag"
+          git push origin "HEAD:refs/heads/$BRANCH" "refs/tags/$tag"
+          echo "publishing $tag"
+          echo "tag=$tag" >>"$GITHUB_OUTPUT"
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - name: Log in to Docker Hub
+        if: env.DOCKERHUB_USERNAME != ''
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Image metadata
+        id: meta
+        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
+        with:
+          images: |
+            name=markusmcnugen/unifios,enable=${{ env.DOCKERHUB_USERNAME != '' }}
+            name=ghcr.io/markusmcnugen/docker-unifios
+          tags: |
+            type=raw,value=${{ steps.tag.outputs.tag }}
+            type=raw,value=latest
+      - name: Build and push
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          push: true
+          platforms: linux/amd64
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          provenance: mode=max
+          sbom: true
+
+  dockerhub:
+    # Docker Hub's overview is the published tag's README, and its
+    # description the line below, capped there at 100 characters.
+    needs: publish
+    runs-on: ubuntu-24.04
+    environment: DockerHub
+    permissions:
+      contents: read
+    env:
+      DOCKERHUB_README_TOKEN: ${{ secrets.DOCKERHUB_README_TOKEN }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.publish.outputs.tag }}
+      - name: Set the Docker Hub description and overview
+        if: env.DOCKERHUB_README_TOKEN != ''
+        env:
+          DESCRIPTION: Ubiquiti's UniFi OS Server in one container, installed from Ubiquiti's own installer
+          TAG: ${{ needs.publish.outputs.tag }}
+        run: |
+          set -euo pipefail
+          # The token reaches curl on stdin and the session token in a file,
+          # so neither is on a command line.
+          jq -n '{username: "markusmcnugen", password: env.DOCKERHUB_README_TOKEN}' |
+            curl -fsS -H 'Content-Type: application/json' --data @- https://hub.docker.com/v2/users/login |
+            jq -r '"Authorization: JWT " + .token' >"$RUNNER_TEMP/dockerhub-auth"
+          jq -n --rawfile overview README.md '{description: env.DESCRIPTION, full_description: $overview}' |
+            curl -fsS -X PATCH -H @"$RUNNER_TEMP/dockerhub-auth" -H 'Content-Type: application/json' --data @- \
+              https://hub.docker.com/v2/repositories/markusmcnugen/unifios/ >/dev/null
+          echo "Docker Hub description and overview set from README.md at $TAG"

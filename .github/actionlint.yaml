@@ -1,0 +1,4 @@
+self-hosted-runner:
+  # The owner's runner on zen3, which tests each release (release.yml).
+  labels:
+    - zen3
