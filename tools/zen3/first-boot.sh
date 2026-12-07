@@ -23,8 +23,9 @@
 # that must be refused before anything changes, and one with
 # UNIFIOS_ALLOW_DOWNGRADE=true, with Debian's mirrors unreachable, that must
 # install it on Ubiquiti's packages and keep the machine ID, then a recreate
-# with UNIFIOS_DEBIAN_UPDATES=none that must install no Debian update, and
-# one with UNIFIOS_DEBIAN_UPDATES=latest that must install Debian's newest
+# with UNIFIOS_DEBIAN_UPDATES=none that must install no Debian update and,
+# with UNIFIOS_ALLOW_8443=true, must let tcp 8443 answer from another container,
+# and one with UNIFIOS_DEBIAN_UPDATES=latest that must install Debian's newest
 # fixes and still leave setuid bits only on sudo and D-Bus's helper.
 # Prints PASS, FAIL and INFO lines; the container, the test network, the
 # image and the work folder are removed on every exit path.
@@ -131,7 +132,8 @@ start() {
     fi
     "$ENGINE" run -d --name "$NAME" --hostname unifios-test --network "$NET" "$@" --cap-add NET_ADMIN --cap-add NET_RAW \
         -v "$WORK/appdata:/unifios" -e UOS_VERSION="$VERSION" \
-        -e UNIFIOS_ALLOW_DOWNGRADE="${ALLOW_DOWNGRADE:-}" -e UNIFIOS_DEBIAN_UPDATES="${DEBIAN_UPDATES:-}" "$TAG" >/dev/null
+        -e UNIFIOS_ALLOW_DOWNGRADE="${ALLOW_DOWNGRADE:-}" -e UNIFIOS_DEBIAN_UPDATES="${DEBIAN_UPDATES:-}" \
+        -e UNIFIOS_ALLOW_8443="${ALLOW_8443:-}" "$TAG" >/dev/null
 }
 
 # remove_container: stops the container as Docker and Unraid stop one,
@@ -514,6 +516,7 @@ fi
 remove_container
 BLOCK_DEBIAN=""
 DEBIAN_UPDATES=none
+ALLOW_8443=true
 start || { result FAIL "container starts with UNIFIOS_DEBIAN_UPDATES=none" "$ENGINE run failed"; exit 1; }
 if wait_log 'starting UniFi OS Server' 1800 && ! "$ENGINE" logs "$NAME" 2>&1 | grep -q -E 'tested Debian updates|^unifios: dpkg: '; then
     result PASS "UNIFIOS_DEBIAN_UPDATES=none starts UniFi OS on Ubiquiti's packages" \
@@ -523,8 +526,23 @@ else
         "$("$ENGINE" logs "$NAME" 2>&1 | grep -E 'Debian|^unifios: error' | tail -n 2 | tr '\n' ' ')"
 fi
 wait_systemd 900 || result FAIL "systemd reaches a final state with UNIFIOS_DEBIAN_UPDATES=none" "'$state' after $waited s"
+# This start sets UNIFIOS_ALLOW_8443=true; the first boot's check covers 8443
+# dropped by default.
+address=$("$ENGINE" inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$NAME")
+waited=0
+while [ "$waited" -lt 600 ] && ! "$ENGINE" exec "$NAME" ss -H -ltn 2>/dev/null | awk '{print $4}' | grep -q -E ':8443$'; do
+    sleep 15
+    waited=$((waited + 15))
+done
+if "$ENGINE" logs "$NAME" 2>&1 | grep -q -E 'firewall: inbound tcp .*\b8443\b.* and udp' && probe "$address" 8443; then
+    result PASS "UNIFIOS_ALLOW_8443=true opens tcp 8443" "it answers from another container"
+else
+    result FAIL "UNIFIOS_ALLOW_8443=true opens tcp 8443" \
+        "$("$ENGINE" logs "$NAME" 2>&1 | grep -E 'firewall' | tail -n 1); listening after $waited s: $("$ENGINE" exec "$NAME" ss -H -ltn 2>/dev/null | grep -c ':8443 ')"
+fi
 
 remove_container
+ALLOW_8443=""
 DEBIAN_UPDATES=latest
 start || { result FAIL "container starts with UNIFIOS_DEBIAN_UPDATES=latest" "$ENGINE run failed"; exit 1; }
 if wait_log 'starting UniFi OS Server' 1800 \
