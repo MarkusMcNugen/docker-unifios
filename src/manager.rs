@@ -332,6 +332,17 @@ fn request(
     }
 }
 
+/// The changes a runnableStateChanged body reports for UniFi Network. UniFi
+/// Core sends every change to an application's state this way, the block it
+/// puts on Network's updates while a legacy gateway is adopted among them.
+fn network_changes(body: &Value) -> Option<&Value> {
+    if body.get("name").and_then(Value::as_str) == Some("network") {
+        body.get("updates")
+    } else {
+        None
+    }
+}
+
 /// Keeps the latest body of each event in `KEPT_EVENTS` in appdata.
 fn record_event(appdata: &Path, name: &str, body: &Body) -> Result<()> {
     if !KEPT_EVENTS.contains(&name) {
@@ -340,6 +351,13 @@ fn record_event(appdata: &Path, name: &str, body: &Body) -> Result<()> {
     let Body::Json(value) = body else {
         return Err(Error::new(format!("{name} came without a JSON body")));
     };
+    if name == "runnableStateChanged"
+        && let Some(changes) = network_changes(value)
+    {
+        log(&format!(
+            "manager: UniFi Core reports for UniFi Network: {changes}"
+        ));
+    }
     write_json(
         &appdata.join(format!("uos-{name}.json")),
         &json!({"at": now_ms()?, "body": value}),
@@ -482,5 +500,17 @@ mod tests {
         assert_eq!(answer.header["id"], "c3");
         assert_eq!(answer.header["errorCode"], 0);
         assert_eq!(then, Then::EndContainer);
+    }
+
+    #[test]
+    fn picks_out_the_changes_reported_for_unifi_network() {
+        let updates = json!({"updateBlockedReason": "legacy_device"});
+        let blocked = json!({"name": "network", "updates": updates.clone()});
+        assert_eq!(network_changes(&blocked), Some(&updates));
+        let unblocked = json!({"name": "network", "updates": {}});
+        assert_eq!(network_changes(&unblocked), Some(&json!({})));
+        let other = json!({"name": "protect", "updates": {}});
+        assert_eq!(network_changes(&other), None);
+        assert_eq!(network_changes(&json!({"updates": {}})), None);
     }
 }
