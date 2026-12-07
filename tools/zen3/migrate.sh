@@ -1,0 +1,234 @@
+#!/bin/sh
+# Migration test of the docker-unifios image: install UniFi OS Server FROM
+# (default 5.1.42, a bullseye build), set up a local owner and add a network
+# to UniFi Network, then recreate the container asking for TO (default
+# 6.0.24, a trixie build) over the same appdata, and check that the build
+# starts, that systemd has no failed unit, that the owner still signs in and
+# that UniFi Network answers with the network kept. INFO lines report the
+# trixie migration's traces: the image entrypoint's lines, whether
+# /persistent/.migrated60 is written, the dpkg cache folders, UniFi
+# Network's version before and after, and what a restart afterwards repeats.
+# Prints PASS, FAIL and INFO lines; the container, the test network, the
+# image and the work folder are removed on every exit path.
+# A wait that passes its bound is a FAIL: 1800 s for an unpack, 900 s for
+# systemd, 900 s for UniFi OS and UniFi Network to answer.
+#
+# usage: sh migrate.sh SOURCE.tar.gz [FROM] [TO]
+# ENGINE is podman (default) or docker; WORK_BASE is the folder the work
+# folder is made in (default /data); CGROUP_MODE is podman (default) or
+# docker, as in first-boot.sh.
+set -u
+TARBALL=${1:?usage: sh migrate.sh SOURCE.tar.gz [FROM] [TO]}
+FROM=${2:-5.1.42}
+TO=${3:-6.0.24}
+ENGINE=${ENGINE:-podman}
+WORK_BASE=${WORK_BASE:-/data}
+WORK=$WORK_BASE/unifios-migrate-$$
+NAME=unifios-migrate-$$
+TAG=localhost/unifios:migrate-$$
+NET=unifios-migrate-net-$$
+FAILED=0
+
+case $ENGINE in podman | docker) ;; *) echo "ENGINE is podman or docker" >&2; exit 2 ;; esac
+[ -d "$WORK_BASE" ] || { echo "WORK_BASE $WORK_BASE is not a folder" >&2; exit 2; }
+
+cleanup() {
+    "$ENGINE" rm -f "$NAME" >/dev/null 2>&1
+    "$ENGINE" network rm "$NET" >/dev/null 2>&1
+    "$ENGINE" rmi -f "$TAG" >/dev/null 2>&1
+    [ "$ENGINE" = podman ] && podman unshare rm -rf "$WORK" 2>/dev/null
+    rm -rf "$WORK" 2>/dev/null
+    echo "cleanup done"
+}
+trap cleanup EXIT
+trap 'exit 130' INT TERM
+
+result() {
+    [ "$1" = PASS ] || FAILED=$((FAILED + 1))
+    printf '%s %s: %s\n' "$1" "$2" "$3"
+}
+
+# wait_log PATTERN SECONDS: waits for a line in the container's log.
+wait_log() {
+    waited=0
+    while [ "$waited" -lt "$2" ]; do
+        "$ENGINE" logs "$NAME" 2>&1 | grep -q -E "$1" && return 0
+        [ "$("$ENGINE" inspect -f '{{.State.Running}}' "$NAME" 2>/dev/null)" = true ] || return 1
+        sleep 10
+        waited=$((waited + 10))
+    done
+    return 1
+}
+
+# wait_systemd SECONDS: waits for systemd to reach running or degraded,
+# leaving its last answer in $state and the seconds waited in $waited.
+wait_systemd() {
+    state=""
+    waited=0
+    while [ "$waited" -lt "$1" ]; do
+        state=$("$ENGINE" exec "$NAME" systemctl is-system-running 2>/dev/null)
+        case $state in running | degraded) return 0 ;; esac
+        sleep 10
+        waited=$((waited + 10))
+    done
+    return 1
+}
+
+# wait_ping SECONDS: waits for UniFi OS to answer /api/ping with a 2xx.
+wait_ping() {
+    waited=0
+    while [ "$waited" -lt "$1" ]; do
+        ping=$("$ENGINE" exec "$NAME" curl -sk -m 10 -o /dev/null -w '%{http_code}' https://127.0.0.1/api/ping 2>/dev/null)
+        case $ping in 2??) return 0 ;; esac
+        sleep 15
+        waited=$((waited + 15))
+    done
+    return 1
+}
+
+# start VERSION: starts the container asking for VERSION, its cgroup tree as
+# CGROUP_MODE sets up.
+start() {
+    version=$1
+    case ${CGROUP_MODE:-podman} in
+        podman) set -- --systemd=always -v "$WORK/journal:/var/log/journal" ;;
+        docker) set -- --cgroupns=private --cap-add SYS_ADMIN --tmpfs /run:exec --tmpfs /run/lock --tmpfs /tmp:exec ;;
+        *) echo "CGROUP_MODE is podman or docker" >&2; return 1 ;;
+    esac
+    "$ENGINE" run -d --name "$NAME" --hostname unifios-test --network "$NET" "$@" --cap-add NET_ADMIN --cap-add NET_RAW \
+        -v "$WORK/appdata:/unifios" -e UOS_VERSION="$version" "$TAG" >/dev/null
+}
+
+# remove_container: stops the container as Docker and Unraid stop one,
+# giving systemd 120 s to close UniFi OS, then removes it.
+remove_container() {
+    "$ENGINE" stop -t 120 "$NAME" >/dev/null 2>&1
+    "$ENGINE" rm -f "$NAME" >/dev/null 2>&1
+}
+
+# sign_in: signs the owner in, keeping the session in the container's
+# /tmp/migrate.jar and the CSRF token in $csrf; fails without a token.
+sign_in() {
+    login=$("$ENGINE" exec "$NAME" curl -sk -m 60 -c /tmp/migrate.jar -D - -o /dev/null -H 'Content-Type: application/json' \
+        --data "{\"username\":\"tester\",\"password\":\"$owner_password\"}" https://127.0.0.1/api/auth/login 2>&1)
+    csrf=$(printf '%s\n' "$login" | tr -d '\r' | sed -n 's/^[Xx]-[Cc][Ss][Rr][Ff]-[Tt][Oo][Kk][Ee][Nn]: *//p' | tail -n 1)
+    [ -n "$csrf" ]
+}
+
+# network METHOD PATH [CURL ARGUMENT...]: calls UniFi Network at PATH as the
+# signed-in owner; prints the answer's body, then its HTTP status on a line
+# of its own.
+network() {
+    method=$1
+    path=$2
+    shift 2
+    "$ENGINE" exec "$NAME" curl -sk -m 60 -b /tmp/migrate.jar -X "$method" -H "X-CSRF-Token: $csrf" \
+        -H 'Content-Type: application/json' -w '\n%{http_code}' "$@" "https://127.0.0.1/proxy/network$path" 2>&1
+}
+
+# wait_network SECONDS: waits for UniFi Network to list its sites.
+wait_network() {
+    waited=0
+    while [ "$waited" -lt "$1" ]; do
+        [ "$(network GET /api/self/sites | tail -n 1)" = 200 ] && return 0
+        sleep 15
+        waited=$((waited + 15))
+    done
+    return 1
+}
+
+# traces LABEL: prints the trixie migration's traces as INFO lines.
+traces() {
+    "$ENGINE" logs "$NAME" 2>&1 | grep -E 'Trixie migration|starting UniFi OS Server' | sed "s/^/INFO $1 log: /"
+    # dpkg-query's format field, expanded by dpkg-query.
+    # shellcheck disable=SC2016
+    "$ENGINE" exec "$NAME" sh -c 'echo "unifi $(dpkg-query -W -f "\${Version}" unifi 2>&1)";
+        echo "/persistent/.config/version: $(cat /persistent/.config/version 2>&1)";
+        ls -la /persistent/.migrated60 /persistent/migrate60 2>&1; ls -la /persistent/dpkg /persistent/dpkg/* 2>&1;
+        systemctl --failed --no-legend --plain 2>&1' 2>&1 | sed "s/^/INFO $1: /"
+}
+
+mkdir -p "$WORK/src" "$WORK/appdata" "$WORK/journal" && tar -xzf "$TARBALL" -C "$WORK/src" || exit 1
+echo "INFO source $(sha256sum "$TARBALL")"
+if [ "$ENGINE" = podman ]; then set -- --format docker; else set --; fi
+if "$ENGINE" build "$@" -q -t "$TAG" "$WORK/src" >/dev/null 2>"$WORK/build.err"; then
+    result PASS "image builds" "$("$ENGINE" image inspect -f '{{.Size}}' "$TAG") bytes"
+else
+    result FAIL "image builds" "$(tail -n 5 "$WORK/build.err" | tr '\n' ' ')"
+    exit 1
+fi
+"$ENGINE" network create "$NET" >/dev/null || { result FAIL "test network is created" "$ENGINE network create failed"; exit 1; }
+
+start "$FROM" || { result FAIL "container starts with $FROM" "$ENGINE run failed"; exit 1; }
+if wait_log "starting UniFi OS Server $FROM" 1800; then
+    result PASS "UniFi OS Server $FROM unpacks and starts" "$("$ENGINE" logs "$NAME" 2>&1 | grep -E 'unpacked:' | tail -n 1)"
+else
+    result FAIL "UniFi OS Server $FROM unpacks and starts" "$("$ENGINE" logs "$NAME" 2>&1 | grep -E '^unifios:' | tail -n 3 | tr '\n' ' ')"
+    exit 1
+fi
+wait_systemd 900 || result FAIL "systemd reaches a final state on $FROM" "'$state' after $waited s"
+if ! wait_ping 900; then
+    result FAIL "UniFi OS $FROM answers /api/ping" "HTTP ${ping:-none} after $waited s"
+    exit 1
+fi
+owner_password="Aa1-$(openssl rand -hex 16)"
+setup=$("$ENGINE" exec "$NAME" curl -sk -m 300 -w '\n%{http_code}' -H 'Content-Type: application/json' \
+    --data "{\"name\":\"unifios-test\",\"username\":\"tester\",\"password\":\"$owner_password\",\"timezone\":\"UTC\",\"updateFirmware\":false}" \
+    https://127.0.0.1/api/setup 2>&1)
+if [ "$(printf '%s\n' "$setup" | tail -n 1)" = 200 ] && sign_in; then
+    result PASS "UniFi OS $FROM sets up a local owner, who signs in" "setup HTTP 200"
+else
+    result FAIL "UniFi OS $FROM sets up a local owner, who signs in" "$(printf '%s\n' "$setup" | tail -n 3 | tr '\n' ' ')"
+    exit 1
+fi
+if ! wait_network 900; then
+    result FAIL "UniFi Network answers on $FROM" "no 200 from /proxy/network/api/self/sites after $waited s"
+    exit 1
+fi
+added=$(network POST /api/s/default/rest/networkconf \
+    --data '{"name":"migrate-test","purpose":"vlan-only","vlan_enabled":true,"vlan":"77"}')
+if [ "$(printf '%s\n' "$added" | tail -n 1)" = 200 ]; then
+    result PASS "UniFi Network on $FROM takes a network the test adds" "migrate-test, VLAN 77"
+else
+    result FAIL "UniFi Network on $FROM takes a network the test adds" "$(printf '%s\n' "$added" | tr '\n' ' ' | cut -c1-300)"
+fi
+traces "on $FROM"
+
+remove_container
+start "$TO" || { result FAIL "container starts with $TO" "$ENGINE run failed"; exit 1; }
+if wait_log "starting UniFi OS Server $TO" 1800; then
+    result PASS "a recreate asking for $TO unpacks and starts over $FROM's data" "$("$ENGINE" logs "$NAME" 2>&1 | grep -E 'unpacked:' | tail -n 1)"
+else
+    result FAIL "a recreate asking for $TO unpacks and starts over $FROM's data" "$("$ENGINE" logs "$NAME" 2>&1 | grep -E '^unifios:' | tail -n 3 | tr '\n' ' ')"
+    exit 1
+fi
+wait_systemd 900
+if [ "$state" = running ]; then
+    result PASS "systemd on $TO runs with no failed unit" "running after about $waited s"
+else
+    result FAIL "systemd on $TO runs with no failed unit" \
+        "'$state' after $waited s; $("$ENGINE" exec "$NAME" systemctl --failed --no-legend --plain 2>&1 | tr '\n' ' ')"
+fi
+if wait_ping 900 && sign_in; then
+    result PASS "the owner set up on $FROM signs in on $TO" "ping HTTP $ping"
+else
+    result FAIL "the owner set up on $FROM signs in on $TO" "ping HTTP ${ping:-none}; $(printf '%s\n' "${login:-}" | head -n 1)"
+fi
+if wait_network 900; then
+    result PASS "UniFi Network answers on $TO" "sites HTTP 200 after about $waited s"
+    if network GET /api/s/default/rest/networkconf | grep -q '"name" *: *"migrate-test"'; then
+        result PASS "the network added on $FROM is kept on $TO" "migrate-test"
+    else
+        result FAIL "the network added on $FROM is kept on $TO" "$(network GET /api/s/default/rest/networkconf | tr '\n' ' ' | cut -c1-300)"
+    fi
+else
+    result FAIL "UniFi Network answers on $TO" "no 200 from /proxy/network/api/self/sites after $waited s"
+fi
+traces "on $TO"
+
+"$ENGINE" restart -t 120 "$NAME" >/dev/null 2>&1
+wait_systemd 900 || echo "INFO systemd after a restart on $TO: '$state' after $waited s"
+traces "after a restart on $TO"
+
+echo "RESULT $FAILED failed"
+[ "$FAILED" -eq 0 ]
