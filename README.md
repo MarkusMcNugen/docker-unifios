@@ -63,6 +63,7 @@ Ubiquiti ships UniFi OS Server as an installer that runs the system under Podman
 | `UNIFIOS_ALLOW_8443` | `false` | `true` opens tcp 8443, UniFi Network's own web port |
 | `UNIFIOS_FIREWALL` | `true` | `false` starts UniFi OS without the firewall |
 | `UNIFIOS_ALLOW_DOWNGRADE` | `false` | `true` installs an older build over data a newer one has run on |
+| `UNIFIOS_DEBIAN_UPDATES` | `tested` | `none` keeps Ubiquiti's packages; `latest` installs Debian's newest fixes at each start |
 | `UOS_INSTALLER_URL` | | an installer on Ubiquiti's servers that is not in the catalog, with `UOS_INSTALLER_SHA256` and `UOS_INSTALLER_SIZE` |
 | `UOS_UUID` | | the install's version 5 UUID, kept in appdata after the first start |
 
