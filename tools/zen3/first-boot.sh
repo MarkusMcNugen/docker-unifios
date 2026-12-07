@@ -27,8 +27,12 @@
 # with UNIFIOS_DEBIAN_UPDATES=none that must install no Debian update and,
 # with UNIFIOS_ALLOW_8443=true, must let tcp 8443 answer from another container,
 # and one with UNIFIOS_DEBIAN_UPDATES=latest that must install Debian's newest
-# fixes and still leave setuid bits only on sudo and D-Bus's helper.
-# Prints PASS, FAIL and INFO lines; the container, the test network, the
+# fixes and still leave setuid bits only on sudo and D-Bus's helper. Last, two
+# starts in a helper's network namespace that holds an ipvlan interface: one
+# that must add tc's ct action to its ingress, and one where that is taken
+# beforehand, which must write the stateless reply rules, get answers from
+# outside, and still open a new connection only on a published port.
+# Prints PASS, FAIL and INFO lines; the containers, the test network, the
 # image and the work folder are removed on every exit path.
 # A wait that passes its bound is a FAIL: 1800 s for an unpack, 900 s for
 # systemd.
@@ -71,7 +75,11 @@ case $ENGINE in podman | docker) ;; *) echo "ENGINE is podman or docker" >&2; ex
 [ -d "$WORK_BASE" ] || { echo "WORK_BASE $WORK_BASE is not a folder" >&2; exit 2; }
 
 cleanup() {
-    "$ENGINE" rm -f "$NAME" "$NAME-closed" "$NAME-nonet" >/dev/null 2>&1
+    # One name per call: podman removes nothing when any name it is given is
+    # unknown.
+    for name in "$NAME" "$NAME-closed" "$NAME-nonet" "$NAME-ipvlan" "$NAME-keeper"; do
+        "$ENGINE" rm -f "$name" >/dev/null 2>&1
+    done
     "$ENGINE" network rm "$NET" >/dev/null 2>&1
     "$ENGINE" rmi -f "$TAG" "$SYSTEM_TAG" >/dev/null 2>&1
     [ "$ENGINE" = podman ] && podman unshare rm -rf "$WORK_BASE/unifios-boot-$$" 2>/dev/null
@@ -583,6 +591,104 @@ case $setid in
         result PASS "after Debian's newest fixes, only sudo and D-Bus's helper keep setuid or setgid bits" "$setid" ;;
     *) result FAIL "after Debian's newest fixes, only sudo and D-Bus's helper keep setuid or setgid bits" "${setid:-no answer}" ;;
 esac
+
+# The firewall on an ipvlan interface. A helper container on the test network
+# makes ipv0, an ipvlan interface on its eth0, and the image starts in the
+# helper's network namespace. With OCCUPY set, the helper first puts a clsact
+# qdisc and a matchall filter on ipv0's ingress where the start puts its own,
+# so tc's ct action cannot be added and the start writes the stateless reply
+# rules instead.
+# start_on_ipvlan [OCCUPY]: starts the helper and the container; fails when the
+# helper cannot make the interface. The helper is tried three times, since
+# rootless podman 4.9 can fail to set up its network namespace ("failed to
+# mount runtime directory for rootless netns").
+start_on_ipvlan() {
+    "$ENGINE" rm -f "$NAME" >/dev/null 2>&1
+    "$ENGINE" rm -f "$NAME-ipvlan" >/dev/null 2>&1
+    tries=1
+    # The helper's own shell expands $OCCUPY.
+    # shellcheck disable=SC2016
+    until "$ENGINE" run -d --name "$NAME-ipvlan" --network "$NET" --cap-add NET_ADMIN -e OCCUPY="${1:-}" "$PROBE" sh -c '
+        apk add --no-cache iproute2 iproute2-tc >/dev/null 2>&1 || { echo "no iproute2"; exit 1; }
+        { ip link add ipv0 link eth0 type ipvlan mode l2 && ip link set ipv0 up; } || { echo "no ipvlan"; exit 1; }
+        if [ -n "$OCCUPY" ]; then
+            tc qdisc add dev ipv0 clsact && tc filter add dev ipv0 ingress protocol all prio 1 matchall action ok \
+                || { echo "no tc"; exit 1; }
+        fi
+        echo ready
+        exec sleep 7200' >/dev/null; do
+        [ "$tries" -lt 3 ] || return 1
+        tries=$((tries + 1))
+        "$ENGINE" rm -f "$NAME-ipvlan" >/dev/null 2>&1
+        sleep 15
+    done
+    waited=0
+    until "$ENGINE" logs "$NAME-ipvlan" 2>&1 | grep -q -E '^(ready|no )' || [ "$waited" -ge 300 ]; do
+        sleep 5
+        waited=$((waited + 5))
+    done
+    "$ENGINE" logs "$NAME-ipvlan" 2>&1 | grep -q '^ready' || return 1
+    case ${CGROUP_MODE:-podman} in
+        podman) set -- --systemd=always -v "$WORK/journal:/var/log/journal" ;;
+        docker) set -- --cgroupns=private --cap-add SYS_ADMIN --tmpfs /run:exec --tmpfs /run/lock --tmpfs /tmp:exec ;;
+    esac
+    "$ENGINE" run -d --name "$NAME" --network "container:$NAME-ipvlan" "$@" --cap-add NET_ADMIN --cap-add NET_RAW \
+        -v "$WORK/appdata:/unifios" -e UOS_VERSION="$VERSION" -e UNIFIOS_ALLOW_DOWNGRADE="${ALLOW_DOWNGRADE:-}" \
+        -e UNIFIOS_DEBIAN_UPDATES=none "$TAG" >/dev/null
+}
+
+# A container that stays on the test network through both ipvlan starts keeps
+# rootless podman's network namespace in place between them.
+"$ENGINE" run -d --name "$NAME-keeper" --network "$NET" "$PROBE" sleep 7200 >/dev/null
+remove_container
+if start_on_ipvlan && wait_log 'starting UniFi OS Server' 1800 \
+    && "$ENGINE" logs "$NAME" 2>&1 | grep -q 'ipv0 (ipvlan) can carry .* so tc.s ct action tracks them again' \
+    && "$ENGINE" exec "$NAME-ipvlan" tc filter show dev ipv0 ingress 2>/dev/null | grep -q 'ct zone 0 pipe'; then
+    result PASS "on an ipvlan interface, the start adds tc's ct action to its ingress" \
+        "$("$ENGINE" exec "$NAME-ipvlan" tc filter show dev ipv0 ingress 2>/dev/null | grep -E 'matchall|action order' | tr '\n' ' ')"
+else
+    result FAIL "on an ipvlan interface, the start adds tc's ct action to its ingress" \
+        "$("$ENGINE" logs "$NAME-ipvlan" 2>&1 | tail -n 1); $("$ENGINE" logs "$NAME" 2>&1 | grep -E 'firewall|^unifios: error' | tail -n 2 | tr '\n' ' ')"
+fi
+
+remove_container
+if start_on_ipvlan occupy && wait_log 'starting UniFi OS Server' 1800 \
+    && "$ENGINE" logs "$NAME" 2>&1 | grep -q 'ipv0 (ipvlan) can carry .* could not be added (ipv0: .*), so replies pass by rule'; then
+    result PASS "where tc's ct action cannot be added, the start writes the stateless reply rules" \
+        "$("$ENGINE" logs "$NAME" 2>&1 | grep -oE 'replies pass by rule: .*' | tail -n 1)"
+else
+    result FAIL "where tc's ct action cannot be added, the start writes the stateless reply rules" \
+        "$("$ENGINE" logs "$NAME-ipvlan" 2>&1 | tail -n 1); $("$ENGINE" logs "$NAME" 2>&1 | grep -E 'firewall|^unifios: error' | tail -n 2 | tr '\n' ' ')"
+fi
+wait_systemd 900 || result FAIL "systemd reaches a final state with the stateless reply rules" "'$state' after $waited s"
+reply=$("$ENGINE" exec "$NAME" curl -s -m 30 -o /dev/null -w '%{http_code}' https://fw-download.ubnt.com/ 2>/dev/null)
+case $reply in
+    [1-5][0-9][0-9]) result PASS "with the stateless reply rules, UniFi OS gets answers from outside" "HTTP $reply from fw-download.ubnt.com" ;;
+    *) result FAIL "with the stateless reply rules, UniFi OS gets answers from outside" "curl answered '${reply:-nothing}'" ;;
+esac
+waited=0
+while [ "$waited" -lt 600 ]; do
+    case $("$ENGINE" exec "$NAME" curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1/api/ping 2>/dev/null) in 2??) break ;; esac
+    sleep 15
+    waited=$((waited + 15))
+done
+firewall=$("$ENGINE" logs "$NAME" 2>&1 | grep -E '^unifios: firewall: inbound' | tail -n 1)
+allowed_tcp=$(printf '%s\n' "$firewall" | sed -n 's/.*inbound tcp \(.*\) and udp .*/\1/p' | tr -d ',')
+closed=""
+for port in $("$ENGINE" exec "$NAME" ss -H -ltn 2>/dev/null | awk '{print $4}' \
+    | grep -v -E '^(127\.|\[::1\]|\[::ffff:127\.)' | sed 's/.*://' | sort -un); do
+    case " $allowed_tcp " in *" $port "*) ;; *) closed=$port; break ;; esac
+done
+address=$("$ENGINE" inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$NAME-ipvlan")
+if [ -n "$closed" ] && probe "$address" 443 && ! probe "$address" "$closed"; then
+    result PASS "with the stateless reply rules, a new connection still opens only on a published port" "443 answers; $closed dropped"
+else
+    result FAIL "with the stateless reply rules, a new connection still opens only on a published port" \
+        "unpublished port '${closed:-none found}'; 443 $(probe "$address" 443 && echo answers || echo silent)"
+fi
+"$ENGINE" rm -f "$NAME" >/dev/null 2>&1
+"$ENGINE" rm -f "$NAME-ipvlan" >/dev/null 2>&1
+"$ENGINE" rm -f "$NAME-keeper" >/dev/null 2>&1
 
 echo "RESULT $FAILED failed"
 [ "$FAILED" -eq 0 ]

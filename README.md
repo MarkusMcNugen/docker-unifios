@@ -17,6 +17,7 @@ The image holds no Ubiquiti code. UniFi OS runs under systemd with SYS_ADMIN dro
 - Ubiquiti's installer is downloaded once, checked against the SHA-256 Ubiquiti publishes beside it, then unpacked with every ZIP entry's CRC and every image layer's digest checked. A cached installer that no longer matches is downloaded again.
 - An nftables firewall inside the container lets in the ports Ubiquiti's installer publishes, the web interface and device discovery, and drops the rest. Host networking, which UniFi OS cannot run on, is refused at start.
 - A 5.x install asked for a 6.x build has UniFi Network's data moved to where 6.x keeps it, as Ubiquiti's installer does.
+- While a USG or another gateway UniFi Network 11 no longer supports is adopted, UniFi Network stays below 11; an exact build that would drop it is refused unless `UNIFIOS_ALLOW_DEVICE_LOSS=true`.
 - systemd runs without SYS_ADMIN, which the start uses once to make the container's cgroup tree writable. Only sudo and D-Bus's helper keep setuid bits, and Debian's daily apt timers are masked.
 - One appdata folder holds UniFi OS's data and the installer cache, across restarts, recreates and updates. Each install has a machine ID of its own.
 - An older build is refused over data a newer one has run on, unless `UNIFIOS_ALLOW_DOWNGRADE=true`.
@@ -64,6 +65,8 @@ Ubiquiti ships UniFi OS Server as an installer that runs the system under Podman
 | `UNIFIOS_ALLOW_8443` | `false` | `true` opens tcp 8443, UniFi Network's own web port |
 | `UNIFIOS_FIREWALL` | `true` | `false` starts UniFi OS without the firewall |
 | `UNIFIOS_ALLOW_DOWNGRADE` | `false` | `true` installs an older build over data a newer one has run on |
+| `UNIFIOS_ALLOW_DEVICE_LOSS` | `false` | `true` installs a build whose UniFi Network no longer supports an adopted device, such as a USG |
+| `UNIFIOS_IMPORT_FILE` | | a UniFi Network backup elsewhere than `/unifios/import` whose adopted devices each start reads |
 | `UNIFIOS_DEBIAN_UPDATES` | `tested` | `none` keeps Ubiquiti's packages; `latest` installs Debian's newest fixes at each start |
 | `UOS_INSTALLER_URL` | | an installer on Ubiquiti's servers that is not in the catalog, with `UOS_INSTALLER_SHA256` and `UOS_INSTALLER_SIZE` |
 | `UOS_UUID` | | the install's version 5 UUID, kept in appdata after the first start |
@@ -92,7 +95,7 @@ On Docker's bridge, publish the ports your devices and features use. On a macvla
 
 - The image holds the bootstrapper alone: a static Rust program in a `FROM scratch` image. UniFi OS comes from Ubiquiti's own servers, over HTTPS only, and nothing is unpacked before every check has passed.
 - The start needs SYS_ADMIN once, to make the container's private cgroup tree writable for systemd, then drops it from every capability set; UniFi OS runs without it.
-- The firewall is one nftables table in the container's own network namespace, written before UniFi OS starts. A namespace that shows the host's devices or another program's sockets is left without rules, so host networking never has the host's firewall touched.
+- The firewall is one nftables table in the container's own network namespace, written before UniFi OS starts. A namespace that shows the host's devices or another program's sockets is left without rules, so host networking never has the host's firewall touched. On an ipvlan or macvlan network such as Unraid's br0, where packets can arrive carrying the host's connection tracking, tc's ct action tracks them again in the container, or, on a kernel without it, replies pass by their shape.
 - Setuid and setgid bits stay only on sudo, which UniFi OS's services use, and on D-Bus's activation helper.
 - Builds before 5.0.8 are refused unless an installer address names one, and then with a warning.
 

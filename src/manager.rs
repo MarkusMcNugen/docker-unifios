@@ -12,6 +12,7 @@ use std::net::TcpStream;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Arc;
+use std::sync::mpsc::{self, Sender};
 use std::thread::sleep;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -24,8 +25,10 @@ use serde_json::{Value, json};
 use tungstenite::client::IntoClientRequest;
 use tungstenite::http::HeaderValue;
 
+use crate::devices;
 use crate::error::{Context, Error, Result};
 use crate::log;
+use crate::system::Mounts;
 use crate::ucp4::{self, Body, Decoder, Message};
 
 const TOKEN_URL: &str = "http://127.0.0.1:11081/api/supervisor/token";
@@ -343,6 +346,14 @@ fn network_changes(body: &Value) -> Option<&Value> {
     }
 }
 
+/// Whether `message` is UniFi Core's report of a change to UniFi Network.
+fn reports_network(message: &Message) -> bool {
+    let field = |name: &str| message.header.get(name).and_then(Value::as_str);
+    field("type") == Some("event")
+        && field("name") == Some("runnableStateChanged")
+        && matches!(&message.body, Body::Json(body) if network_changes(body).is_some())
+}
+
 /// Keeps the latest body of each event in `KEPT_EVENTS` in appdata.
 fn record_event(appdata: &Path, name: &str, body: &Body) -> Result<()> {
     if !KEPT_EVENTS.contains(&name) {
@@ -405,7 +416,9 @@ fn respond(appdata: &Path, message: &Message) -> Result<Option<(Message, Then)>>
     }
 }
 
-fn serve(appdata: &Path, socket: &mut Socket) -> Result<()> {
+/// Answers UniFi Core until it closes the socket, and asks `reports` for a
+/// read of Network's adopted devices after each report on UniFi Network.
+fn serve(appdata: &Path, socket: &mut Socket, reports: &Sender<()>) -> Result<()> {
     let mut decoder = Decoder::default();
     loop {
         let frame = socket
@@ -420,6 +433,13 @@ fn serve(appdata: &Path, socket: &mut Socket) -> Result<()> {
             | tungstenite::Message::Frame(_) => continue,
         };
         for message in decoder.feed(&bytes)? {
+            if reports_network(&message) {
+                reports.send(()).map_err(|error| {
+                    Error::new(format!(
+                        "ask for a read of UniFi Network's adopted devices: {error}"
+                    ))
+                })?;
+            }
             if let Some((reply, then)) = respond(appdata, &message)? {
                 socket
                     .send(tungstenite::Message::Binary(
@@ -437,14 +457,18 @@ fn serve(appdata: &Path, socket: &mut Socket) -> Result<()> {
 }
 
 /// Connects to UniFi Core and serves it, connecting again whenever the
-/// socket closes or UniFi Core restarts with a new token.
+/// socket closes or UniFi Core restarts with a new token. A thread of its own
+/// reads Network's adopted devices into the record when Network reports.
 pub fn run(appdata: PathBuf) -> Result<Infallible> {
+    let record = devices::record_path(&appdata, &Mounts::read()?);
+    let (reports, received) = mpsc::channel();
+    let _reader = std::thread::spawn(move || devices::keep_record(&record, &received));
     loop {
         let outcome = token()
             .and_then(|token| connect(&token))
             .and_then(|mut socket| {
                 log("manager: connected to UniFi Core's supervisor socket");
-                serve(&appdata, &mut socket)
+                serve(&appdata, &mut socket, &reports)
             });
         match outcome {
             Ok(()) => log("manager: UniFi Core closed the supervisor socket"),
@@ -500,6 +524,25 @@ mod tests {
         assert_eq!(answer.header["id"], "c3");
         assert_eq!(answer.header["errorCode"], 0);
         assert_eq!(then, Then::EndContainer);
+    }
+
+    #[test]
+    fn asks_for_a_device_read_on_each_report_for_unifi_network() {
+        let event = |body: Value| Message {
+            header: json!({"id": "e1", "type": "event", "name": "runnableStateChanged", "timestamp": 1}),
+            body: Body::Json(body),
+        };
+        assert!(reports_network(&event(
+            json!({"name": "network", "updates": {"state": "READY"}})
+        )));
+        assert!(!reports_network(&event(
+            json!({"name": "protect", "updates": {}})
+        )));
+        let request = Message {
+            header: json!({"id": "r1", "type": "request", "action": "getPorts", "timestamp": 1}),
+            body: Body::Json(json!({"name": "network", "updates": {}})),
+        };
+        assert!(!reports_network(&request));
     }
 
     #[test]

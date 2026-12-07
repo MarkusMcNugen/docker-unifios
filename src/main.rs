@@ -4,12 +4,15 @@
 //! Server Manager UniFi Core talks to, run by systemd inside the container.
 //! `unifios relay` passes device discovery arriving on udp 10002 on to UniFi
 //! OS's listeners on udp 10001, also run by systemd.
+//! `unifios record-devices` reads the devices UniFi Network has adopted into
+//! the record a start reads, as the manager's service stops.
 //! `unifios verify INSTALLER WORKDIR` checks an installer's archive, its
 //! CRCs and every image blob's digest without installing anything.
 
 mod boot;
 mod catalog;
 mod debian;
+mod devices;
 mod error;
 mod fetch;
 mod firewall;
@@ -17,8 +20,10 @@ mod layout;
 mod manager;
 mod oci;
 mod relay;
+mod rtnetlink;
 mod system;
 mod ucp4;
+mod unfzip;
 mod unpack;
 mod uuid;
 mod zipread;
@@ -74,9 +79,12 @@ fn main() -> ExitCode {
             .and_then(manager::run)
             .map(|never| match never {}),
         Some("relay") => relay::run().map(|never| match never {}),
+        Some("record-devices") => {
+            boot::appdata().and_then(|appdata| devices::record_once(&appdata))
+        }
         Some("verify") => verify(&args[1..]),
         Some(other) => Err(Error::new(format!(
-            "unknown command {other}; commands: boot, manager, relay, verify"
+            "unknown command {other}; commands: boot, manager, relay, record-devices, verify"
         ))),
     };
     match result {

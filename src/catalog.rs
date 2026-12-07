@@ -24,6 +24,9 @@ pub struct Build {
     pub size: Option<u64>,
     /// None when the hash is to be read from `<url>.sha256sum`.
     pub sha256: Option<String>,
+    /// The version of the UniFi Network the build bundles, where its
+    /// installer records it.
+    pub network: Option<String>,
 }
 
 /// The oldest version the catalog offers, and the advisory that sets it.
@@ -62,6 +65,13 @@ pub fn version_key(version: &str) -> Result<Vec<u64>> {
         .split('.')
         .map(|part| part.parse::<u64>().context(|| format!("version {version}")))
         .collect()
+}
+
+/// The numbers of a UniFi Network version such as 10.6.109-36013-1, up to its
+/// first hyphen.
+pub fn network_key(version: &str) -> Result<Vec<u64>> {
+    let release = version.split_once('-').map_or(version, |(head, _)| head);
+    version_key(release).context(|| format!("UniFi Network version {version}"))
 }
 
 /// The newest of `builds`, by version number.
@@ -174,6 +184,7 @@ pub fn choose(
             url: url.to_string(),
             size,
             sha256,
+            network: None,
         });
     }
     let catalog = catalog()?;
@@ -218,6 +229,69 @@ pub fn choose(
     )))
 }
 
+/// Whether `build` belongs to the channel UOS_VERSION names: any for latest,
+/// official only for stable.
+fn in_channel(build: &Build, version: Option<&str>) -> bool {
+    version != Some("stable") || build.channel == "official"
+}
+
+fn keeping_in(
+    catalog: &Catalog,
+    platform: &str,
+    version: Option<&str>,
+    below: &[u64],
+    not_before: Option<&str>,
+) -> Result<Option<Build>> {
+    let floor = version_key(&catalog.floor.version)?;
+    let start = match not_before {
+        Some(start) => Some(version_key(start)?),
+        None => None,
+    };
+    let mut fits = Vec::new();
+    for build in catalog
+        .builds
+        .iter()
+        .filter(|b| b.platform == platform && in_channel(b, version))
+    {
+        let key = version_key(&build.version)?;
+        if key < floor || start.as_ref().is_some_and(|start| key < *start) {
+            continue;
+        }
+        let Some(network) = &build.network else {
+            continue;
+        };
+        if network_key(network)?.as_slice() < below {
+            fits.push(build);
+        }
+    }
+    Ok(newest(fits.into_iter())?.cloned())
+}
+
+/// The newest build this platform's catalog lists in the channel UOS_VERSION
+/// names, at or above the floor and not older than `not_before`, whose UniFi
+/// Network is below `below`.
+pub fn newest_keeping(
+    version: Option<&str>,
+    below: &[u64],
+    not_before: Option<&str>,
+) -> Result<Option<Build>> {
+    keeping_in(&catalog()?, platform()?, version, below, not_before)
+}
+
+/// The build the catalog lists for `version` on this platform.
+pub fn listed(version: &str) -> Result<Option<Build>> {
+    let platform = platform()?;
+    Ok(catalog()?
+        .builds
+        .into_iter()
+        .find(|b| b.platform == platform && b.version == version))
+}
+
+/// The UniFi Network the catalog records for `version` on this platform.
+pub fn network_of(version: &str) -> Result<Option<String>> {
+    Ok(listed(version)?.and_then(|b| b.network))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -256,6 +330,44 @@ mod tests {
         );
         assert!(choose(Some("4.0.0"), None, None, None).is_err());
         assert!(version_key("5.1.9").unwrap() < version_key("5.1.42").unwrap());
+    }
+
+    #[test]
+    fn every_6x_build_names_the_network_it_bundles() {
+        let catalog: Catalog = serde_json::from_str(CATALOG).unwrap();
+        for b in &catalog.builds {
+            if version_key(&b.version).unwrap()[0] >= 6 {
+                let network = b.network.as_deref().unwrap();
+                network_key(network).unwrap();
+            }
+        }
+    }
+
+    #[test]
+    fn finds_the_newest_build_whose_network_keeps_the_devices() {
+        let catalog: Catalog = serde_json::from_str(
+            r#"{"floor": {"version": "5.0.8", "reason": "test"}, "builds": [
+                {"version": "6.1.0", "channel": "official", "platform": "linux-x64", "url": "u", "network": "11.0.5-1-1"},
+                {"version": "6.0.30", "channel": "release-candidate", "platform": "linux-x64", "url": "u", "network": "10.6.120-1-1"},
+                {"version": "6.0.24", "channel": "official", "platform": "linux-x64", "url": "u", "network": "10.6.109-36013-1"},
+                {"version": "6.0.40", "channel": "official", "platform": "linux-arm64", "url": "u", "network": "10.6.130-1-1"},
+                {"version": "5.1.42", "channel": "official", "platform": "linux-x64", "url": "u"}
+            ]}"#,
+        )
+        .unwrap();
+        let below = [11, 0, 0];
+        let pick = |version, not_before| {
+            keeping_in(&catalog, "linux-x64", version, &below, not_before)
+                .unwrap()
+                .map(|b| b.version)
+        };
+        assert_eq!(pick(None, None).as_deref(), Some("6.0.30"));
+        assert_eq!(pick(Some("latest"), None).as_deref(), Some("6.0.30"));
+        assert_eq!(pick(Some("stable"), None).as_deref(), Some("6.0.24"));
+        assert_eq!(pick(Some("stable"), Some("6.0.25")), None);
+        assert_eq!(pick(None, Some("6.0.30")).as_deref(), Some("6.0.30"));
+        assert_eq!(network_key("10.6.109-36013-1").unwrap(), [10, 6, 109]);
+        assert_eq!(network_key("11.0.0").unwrap(), [11, 0, 0]);
     }
 
     #[test]

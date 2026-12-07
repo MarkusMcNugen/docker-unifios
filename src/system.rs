@@ -51,7 +51,7 @@ impl Mounts {
         Self::parse(&text)
     }
 
-    fn parse(text: &str) -> Result<Self> {
+    pub(crate) fn parse(text: &str) -> Result<Self> {
         let mut points = Vec::new();
         for line in text.lines() {
             let fields: Vec<&str> = line.split(' ').collect();

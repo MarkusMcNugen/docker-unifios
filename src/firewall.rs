@@ -6,6 +6,12 @@
 //! discovery on udp 10001; tcp 8443 opens only when asked for. A namespace
 //! that shows the host's devices or another program's sockets is shared,
 //! as host networking shares the host's, and gets no rules.
+//!
+//! Packets arriving on an ipvlan or macvlan interface can carry the host's
+//! conntrack entry, which this namespace's conntrack then leaves in place.
+//! tc's ct action on such an interface's ingress tracks them here again;
+//! where the kernel has no such action, replies are told apart by rule
+//! instead: tcp that is not a bare SYN, and udp to the ephemeral ports.
 
 use std::collections::BTreeSet;
 use std::fs;
@@ -14,14 +20,17 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::path::Path;
 
 use rustables::expr::{
-    Bitwise, Cmp, CmpOp, ConnTrackState, Conntrack, ConntrackKey, Meta, MetaType,
+    Bitwise, Cmp, CmpOp, ConnTrackState, Conntrack, ConntrackKey, HighLevelPayload, Meta, MetaType,
+    Payload, Register, TransportHeaderField, UDPHeaderField,
 };
+use rustables::sys::NFT_PAYLOAD_TRANSPORT_HEADER;
 use rustables::{
     Batch, Chain, ChainPolicy, Hook, HookClass, MsgType, Protocol, ProtocolFamily, Rule, Table,
 };
 use serde_json::Value;
 
 use crate::error::{Context, Error, Result};
+use crate::{log, rtnetlink};
 
 const TABLE: &str = "unifios";
 const CHAIN: &str = "input";
@@ -225,6 +234,117 @@ pub fn shared_namespace() -> Result<Option<String>> {
     Ok(None)
 }
 
+/// How replies to the container's own connections are told apart.
+#[derive(Debug, PartialEq)]
+pub enum Replies {
+    /// This namespace's conntrack tracks every packet that arrives, so a
+    /// reply belongs to an established connection.
+    Tracked,
+    /// Replies are accepted by rule: tcp that is not a bare SYN, and udp to
+    /// ports `first` to `last`, the container's ephemeral ports.
+    Stateless { first: u16, last: u16 },
+}
+
+/// The interface kinds whose packets from outside can reach the container
+/// still carrying the host's conntrack entry: Linux hands their frames over
+/// without clearing it, so a host that tracks them on the way, as bridge
+/// netfilter does on a bridge parent, decides their ct state here.
+const TAGGED_KINDS: [&str; 2] = ["ipvlan", "macvlan"];
+
+/// The ports the kernel picks a connection's local port from.
+const PORT_RANGE: &str = "/proc/sys/net/ipv4/ip_local_port_range";
+
+/// The first and last port of the range ip_local_port_range holds.
+fn port_range(text: &str) -> Result<(u16, u16)> {
+    let numbers: Vec<&str> = text.split_whitespace().collect();
+    let [first, last] = numbers.as_slice() else {
+        return Err(Error::new(format!(
+            "{PORT_RANGE} reads {text:?}, not two ports"
+        )));
+    };
+    let first: u16 = first
+        .parse()
+        .context(|| format!("{PORT_RANGE} reads {text:?}"))?;
+    let last: u16 = last
+        .parse()
+        .context(|| format!("{PORT_RANGE} reads {text:?}"))?;
+    if first > last {
+        return Err(Error::new(format!(
+            "{PORT_RANGE} reads {text:?}, a range backwards"
+        )));
+    }
+    Ok((first, last))
+}
+
+/// Adds tc's ct action to the ingress of every ipvlan or macvlan interface
+/// in `net` (a /sys/class/net), so this namespace's conntrack tracks what
+/// arrives there; returns how replies are told apart, and logs it. When an
+/// interface cannot take the action, replies are told apart by rule.
+pub fn prepare_replies(net: &Path) -> Result<Replies> {
+    let mut retracked = Vec::new();
+    let mut failed = Vec::new();
+    for entry in fs::read_dir(net).context(|| format!("list {}", net.display()))? {
+        let path = entry.context(|| format!("list {}", net.display()))?.path();
+        match fs::metadata(&path) {
+            Ok(meta) if meta.is_dir() => {}
+            Ok(_) => continue,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+            Err(error) => return Err(Error::new(format!("{}: {error}", path.display()))),
+        }
+        let name = path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .ok_or_else(|| Error::new(format!("{} names no interface", path.display())))?;
+        if name == "lo" {
+            continue;
+        }
+        let (index, kind) = rtnetlink::link(name)?;
+        let Some(kind) = kind else {
+            continue;
+        };
+        if !TAGGED_KINDS.contains(&kind.as_str()) {
+            continue;
+        }
+        match rtnetlink::retrack(index) {
+            Ok(()) => retracked.push(format!("{name} ({kind})")),
+            Err(error) => failed.push((format!("{name} ({kind})"), format!("{name}: {error}"))),
+        }
+    }
+    if failed.is_empty() {
+        if !retracked.is_empty() {
+            log(&format!(
+                "firewall: packets arriving on {} can carry the host's connection tracking, so tc's ct action tracks them again in this container",
+                retracked.join(", ")
+            ));
+        }
+        return Ok(Replies::Tracked);
+    }
+    let text = fs::read_to_string(PORT_RANGE).context(|| format!("read {PORT_RANGE}"))?;
+    let (first, last) = port_range(&text)?;
+    let names: Vec<&str> = failed.iter().map(|(name, _)| name.as_str()).collect();
+    let reasons: Vec<&str> = failed.iter().map(|(_, reason)| reason.as_str()).collect();
+    log(&format!(
+        "firewall: packets arriving on {} can carry the host's connection tracking, and tc's ct action could not be added ({}), so replies pass by rule: tcp that is not a bare SYN, and udp to ports {first}-{last}",
+        names.join(", "),
+        reasons.join("; ")
+    ));
+    Ok(Replies::Stateless { first, last })
+}
+
+/// TCP's flags byte, at offset 13 of its header, and the two flags the
+/// stateless reply rule reads.
+const TCP_FLAGS_OFFSET: u32 = 13;
+const TCP_SYN: u8 = 0x02;
+const TCP_ACK: u8 = 0x10;
+
+fn tcp_flags() -> Payload {
+    Payload::default()
+        .with_base(NFT_PAYLOAD_TRANSPORT_HEADER)
+        .with_offset(TCP_FLAGS_OFFSET)
+        .with_len(1u32)
+        .with_dreg(Register::Reg1)
+}
+
 fn rule(chain: &Chain) -> Result<Rule> {
     Rule::new(chain).context(|| "build a firewall rule".to_string())
 }
@@ -238,8 +358,9 @@ fn ct_state(chain: &Chain, states: ConnTrackState) -> Result<Rule> {
         .with_expr(Cmp::new(CmpOp::Neq, 0u32.to_ne_bytes())))
 }
 
-/// Replaces the table with one that opens `allowed`, in one atomic batch.
-pub fn apply(allowed: &Allowed) -> Result<()> {
+/// Replaces the table with one that opens `allowed` and lets in the replies
+/// `replies` describes, in one atomic batch.
+pub fn apply(allowed: &Allowed, replies: &Replies) -> Result<()> {
     let mut batch = Batch::new();
     let table = Table::new(ProtocolFamily::Inet).with_name(TABLE);
     batch.add(&table, MsgType::Add);
@@ -264,6 +385,27 @@ pub fn apply(allowed: &Allowed) -> Result<()> {
     )?
     .accept()
     .add_to_batch(&mut batch);
+    if let Replies::Stateless { first, last } = replies {
+        let syn_and_ack = Bitwise::new([TCP_SYN | TCP_ACK], [0u8])
+            .context(|| "build a firewall rule".to_string())?;
+        rule(&chain)?
+            .protocol(Protocol::TCP)
+            .with_expr(tcp_flags())
+            .with_expr(syn_and_ack)
+            .with_expr(Cmp::new(CmpOp::Neq, [TCP_SYN]))
+            .accept()
+            .add_to_batch(&mut batch);
+        rule(&chain)?
+            .protocol(Protocol::UDP)
+            .with_expr(
+                HighLevelPayload::Transport(TransportHeaderField::Udp(UDPHeaderField::Dport))
+                    .build(),
+            )
+            .with_expr(Cmp::new(CmpOp::Gte, first.to_be_bytes()))
+            .with_expr(Cmp::new(CmpOp::Lte, last.to_be_bytes()))
+            .accept()
+            .add_to_batch(&mut batch);
+    }
     rule(&chain)?.icmp().accept().add_to_batch(&mut batch);
     rule(&chain)?
         .with_expr(Meta::new(MetaType::L4Proto))
@@ -305,6 +447,15 @@ mod tests {
             [3478, 10001, 10002, 10003]
         );
         assert!(allowed(PORTMAP, true).unwrap().tcp.contains(&8443));
+    }
+
+    #[test]
+    fn reads_the_ephemeral_port_range() {
+        assert_eq!(port_range("32768\t60999\n").unwrap(), (32768, 60999));
+        assert!(port_range("32768").is_err());
+        assert!(port_range("60999 32768").is_err());
+        assert!(port_range("1 2 3").is_err());
+        assert!(port_range("low high").is_err());
     }
 
     #[test]

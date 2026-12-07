@@ -26,6 +26,18 @@ The new container's first start takes the installer from `cache/installers` when
 
 5.x builds keep UniFi Network's data in `/var/lib/unifi`, and 6.x builds in `/data/unifi/data`. When the data last ran a 5.x build and the container is recreated with a 6.x one, the start moves Network's data to the new folder and puts Ubiquiti's own updater where UniFi OS finishes its migration, as Ubiquiti's installer does; the log names both steps. A network made in UniFi Network on 5.1.42 is there on 6.0.24.
 
+## Keep a USG supported
+
+UniFi Core, UniFi OS's own service, lists four gateways as legacy: the models UGW3 (the USG), UGW4, UGW8 and UGWXG. While one is adopted, it blocks updates to UniFi Network 11.0.0 or later, and so does the image, since a Network that has run version 11 cannot go back:
+
+- With `latest` or `stable`, a start installs the newest build of that choice whose UniFi Network still supports the adopted gateway, and the log says so.
+- An exact `UOS_VERSION` whose UniFi Network drops it stops the start before anything is installed, naming the newest build that keeps it.
+- `UNIFIOS_ALLOW_DEVICE_LOSS=true` installs the build anyway, with a warning in the log.
+
+The UOS Server Manager reads the adopted devices from UniFi Network's database each time Network reports a change and as the container stops, and keeps their models in `adopted-devices.json` in the appdata volume. A start without that file, such as the first one after an older image, reads the newest of Network's automatic backups; with neither, it keeps UniFi Network below 11 until the manager has read the devices.
+
+To restore a backup into a new container, put the `.unf` in the appdata volume's `import` folder, or name it with `UNIFIOS_IMPORT_FILE`, before the first start. The start reads the devices the backup lists and installs a build that keeps them; then restore the backup in UniFi Network's settings.
+
 ## Install a build the catalog does not list
 
 `UOS_INSTALLER_URL` names an installer on Ubiquiti's download servers, such as one from a release post on Ubiquiti's community site:

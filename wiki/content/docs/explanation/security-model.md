@@ -29,6 +29,8 @@ The image is `FROM scratch` with two empty folders and the bootstrapper in it, a
 
 The table is written before UniFi OS starts, in the container's own network namespace, so a service UniFi OS listens with is closed from outside unless the installer publishes its port. [Ports](../../reference/ports/) lists what is open, and the rules in order. In a namespace that shows the host's network devices or other programs' sockets, no rules are written, so the host's own firewall is never touched. Host networking itself is refused at start, since UniFi OS needs a virtual network interface named eth0.
 
+On an ipvlan or macvlan network over a Linux bridge whose host runs bridge netfilter, such as Unraid's br0, packets reach the container still carrying the host's connection tracking, and Linux leaves it in place, so the container's own tracking never sees them. For each ipvlan or macvlan interface, the start adds tc's ct action to the interface's ingress, which tracks those packets again inside the container. A kernel without that action, such as Unraid's 6.18.60, gets two rules instead, which let replies in by their shape: tcp packets that are not a bare SYN, and udp to the container's ephemeral ports. A new connection still opens only on the ports [Ports](../../reference/ports/) lists.
+
 ## Identity
 
 Ubiquiti's image carries one fixed machine ID, the same for every install of a build. Each install here gets its own, made from its UUID, so no two installs share one. The image also carries one snakeoil key and certificate, Debian's default pair; each unpack makes the install a pair of its own.

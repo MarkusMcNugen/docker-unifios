@@ -35,12 +35,14 @@ The firewall is one nftables table, `unifios`, in the container's own network na
 4. accepts ICMP and ICMPv6;
 5. accepts the tcp and udp ports above.
 
+On an ipvlan or macvlan network whose kernel has no tc ct action, two rules follow the third: one accepts tcp packets that are not a bare SYN, and one udp to the container's ephemeral ports, so that replies pass ([Security Model](../../explanation/security-model/#the-firewall)).
+
 The start's log names the open ports in a line beginning `firewall: inbound tcp`. `UNIFIOS_FIREWALL=false` starts UniFi OS without the table.
 
 ## On each kind of network
 
 On Docker's bridge, a port answers on the host only where it is published with `-p`, so publish the ones your devices and features use. Devices cannot reach the container's own address there; `UOS_SYSTEM_IP` gives UniFi Network the host's address to hand them.
 
-On a macvlan or ipvlan network, such as Unraid's br0, the container has an address of its own on the LAN, and every open port answers there without `-p`.
+On a macvlan or ipvlan network, such as Unraid's br0, the container has an address of its own on the LAN, and every open port answers there without `-p`. Replies to the container's own connections pass there as on any other network; how the start makes sure of that is in [Security Model](../../explanation/security-model/#the-firewall).
 
 Host networking is not supported. UniFi OS takes its serial number from a virtual network interface named eth0, which a host's own network interface is not, so the start stops with a message naming the networks to use instead. The firewall also writes no rules in a network namespace that shows the host's network devices or other programs' sockets, so the host's own firewall is never touched.

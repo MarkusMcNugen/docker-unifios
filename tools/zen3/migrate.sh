@@ -3,11 +3,17 @@
 # (default 5.1.42, a bullseye build), set up a local owner and add a network
 # to UniFi Network, then recreate the container asking for TO (default
 # 6.0.24, a trixie build) over the same appdata, and check that the build
-# starts, that systemd has no failed unit, that the owner still signs in and
-# that UniFi Network answers with the network kept. INFO lines report the
+# starts, that systemd has no failed unit, that the journal still holds a
+# line written on FROM, that the owner still signs in and that UniFi Network
+# answers with the network kept. INFO lines report the
 # trixie migration's traces: the image entrypoint's lines, whether
 # /persistent/.migrated60 is written, the dpkg cache folders, UniFi
 # Network's version before and after, and what a restart afterwards repeats.
+# On TO it then checks the adopted-device record: that the UOS Server Manager
+# writes it from UniFi Network's database, that a gateway model added to the
+# database is recorded as the container stops, and that a start reads the
+# adopted devices from a backup UniFi Network makes, both waiting in
+# appdata/import and as the newest automatic backup.
 # Prints PASS, FAIL and INFO lines; the container, the test network, the
 # image and the work folder are removed on every exit path.
 # A wait that passes its bound is a FAIL: 1800 s for an unpack, 900 s for
@@ -137,6 +143,12 @@ wait_network() {
     return 1
 }
 
+# marker_kept: whether the container's journal still holds the line this run
+# wrote on FROM.
+marker_kept() {
+    [ "$("$ENGINE" exec "$NAME" journalctl -t unifios-test --no-pager -q 2>/dev/null | grep -c "journal marker $$")" -gt 0 ]
+}
+
 # traces LABEL: prints the trixie migration's traces as INFO lines.
 traces() {
     "$ENGINE" logs "$NAME" 2>&1 | grep -E 'Trixie migration|starting UniFi OS Server' | sed "s/^/INFO $1 log: /"
@@ -192,6 +204,8 @@ if [ "$(printf '%s\n' "$added" | tail -n 1)" = 200 ]; then
 else
     result FAIL "UniFi Network on $FROM takes a network the test adds" "$(printf '%s\n' "$added" | tr '\n' ' ' | cut -c1-300)"
 fi
+echo "INFO on $FROM, the manager's device reads: $("$ENGINE" exec "$NAME" journalctl -u unifios-manager --no-pager 2>/dev/null | grep -E 'adopted' | tail -n 2 | tr '\n' ' ')"
+echo "unifios-test journal marker $$" | "$ENGINE" exec -i "$NAME" systemd-cat -t unifios-test
 traces "on $FROM"
 
 remove_container
@@ -208,6 +222,12 @@ if [ "$state" = running ]; then
 else
     result FAIL "systemd on $TO runs with no failed unit" \
         "'$state' after $waited s; $("$ENGINE" exec "$NAME" systemctl --failed --no-legend --plain 2>&1 | tr '\n' ' ')"
+fi
+if marker_kept; then
+    result PASS "the persistent journal keeps what was logged on $FROM" "the marker line written on $FROM is there"
+else
+    result FAIL "the persistent journal keeps what was logged on $FROM" \
+        "the marker line is gone; $("$ENGINE" exec "$NAME" journalctl --no-pager -q -o short-iso 2>/dev/null | head -n 1)"
 fi
 if wait_ping 900 && sign_in; then
     result PASS "the owner set up on $FROM signs in on $TO" "ping HTTP $ping"
@@ -229,6 +249,79 @@ traces "on $TO"
 "$ENGINE" restart -t 120 "$NAME" >/dev/null 2>&1
 wait_systemd 900 || echo "INFO systemd after a restart on $TO: '$state' after $waited s"
 traces "after a restart on $TO"
+
+# as_owner COMMAND: runs a host command on files the container's root owns,
+# which under rootless podman belong to a mapped user.
+as_owner() {
+    if [ "$ENGINE" = podman ]; then podman unshare "$@"; else "$@"; fi
+}
+
+# record: prints appdata's adopted-device record without its spacing.
+record() {
+    as_owner cat "$WORK/appdata/adopted-devices.json" 2>/dev/null | tr -d ' \n'
+}
+
+waited=0
+while [ "$waited" -lt 300 ] && [ -z "$(record)" ]; do
+    sleep 10
+    waited=$((waited + 10))
+done
+case $(record) in
+    *'"adopted":[]'*)
+        result PASS "the UOS Server Manager records UniFi Network's adopted devices" "$(record)" ;;
+    *)
+        result FAIL "the UOS Server Manager records UniFi Network's adopted devices" \
+            "'$(record)' after $waited s; $("$ENGINE" exec "$NAME" journalctl -u unifios-manager --no-pager 2>/dev/null | grep -E 'adopted' | tail -n 2 | tr '\n' ' ')" ;;
+esac
+
+"$ENGINE" exec "$NAME" /usr/bin/mongo --quiet --port 27117 ace \
+    --eval 'db.device.insert({mac: "02:00:00:00:00:01", model: "UGW3", type: "ugw", name: "unifios-test-gateway", adopted: true})' >/dev/null 2>&1
+"$ENGINE" stop -t 120 "$NAME" >/dev/null 2>&1
+case $(record) in
+    *'"UGW3"'*)
+        result PASS "a gateway added to UniFi Network's database is recorded as the container stops" "$(record)" ;;
+    *)
+        result FAIL "a gateway added to UniFi Network's database is recorded as the container stops" "'$(record)'" ;;
+esac
+"$ENGINE" start "$NAME" >/dev/null 2>&1
+wait_systemd 900 || result FAIL "systemd reaches a final state after the gateway is added" "'$state' after $waited s"
+
+backup="" url="" fetched=""
+if wait_ping 900 && sign_in && wait_network 900; then
+    backup=$(network POST /api/s/default/cmd/backup --data '{"cmd":"backup","days":0}')
+    url=$(printf '%s\n' "$backup" | sed -n 's/.*"url" *: *"\([^"]*\)".*/\1/p' | head -n 1)
+    [ -n "$url" ] && fetched=$("$ENGINE" exec "$NAME" curl -sk -m 300 -b /tmp/migrate.jar --create-dirs \
+        -o /unifios/import/test.unf -w '%{http_code}' "https://127.0.0.1/proxy/network$url" 2>&1)
+fi
+if [ -n "$url" ] && [ "$fetched" = 200 ]; then
+    result PASS "UniFi Network makes a backup into appdata/import" "$url"
+else
+    result FAIL "UniFi Network makes a backup into appdata/import" \
+        "url '$url', HTTP '$fetched'; $(printf '%s\n' "$backup" | tr '\n' ' ' | cut -c1-200)"
+fi
+
+remove_container
+start "$TO" || { result FAIL "container starts with a backup waiting" "$ENGINE run failed"; exit 1; }
+if wait_log 'waiting to be imported, .*, lists adopted UGW3' 600; then
+    result PASS "a start reads the devices in the backup waiting in appdata/import" \
+        "$("$ENGINE" logs "$NAME" 2>&1 | grep -E 'waiting to be imported' | tail -n 1)"
+else
+    result FAIL "a start reads the devices in the backup waiting in appdata/import" \
+        "$("$ENGINE" logs "$NAME" 2>&1 | grep -E '^unifios:' | tail -n 3 | tr '\n' ' ')"
+fi
+
+remove_container
+as_owner sh -c "mkdir -p '$WORK/appdata/data/unifi/data/backup/autobackup' \
+    && mv '$WORK/appdata/import/test.unf' '$WORK/appdata/data/unifi/data/backup/autobackup/autobackup_test.unf' \
+    && rm -f '$WORK/appdata/adopted-devices.json'"
+start "$TO" || { result FAIL "container starts with only an automatic backup" "$ENGINE run failed"; exit 1; }
+if wait_log 'no device record yet; the newest automatic backup, .*, lists adopted UGW3' 600; then
+    result PASS "with no record, a start reads the devices in the newest automatic backup" \
+        "$("$ENGINE" logs "$NAME" 2>&1 | grep -E 'newest automatic backup' | tail -n 1)"
+else
+    result FAIL "with no record, a start reads the devices in the newest automatic backup" \
+        "$("$ENGINE" logs "$NAME" 2>&1 | grep -E '^unifios:' | tail -n 3 | tr '\n' ' ')"
+fi
 
 echo "RESULT $FAILED failed"
 [ "$FAILED" -eq 0 ]

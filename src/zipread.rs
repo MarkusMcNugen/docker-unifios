@@ -1,4 +1,5 @@
-//! Reads the ZIP archive appended to Ubiquiti's installer. The archive
+//! Reads a ZIP archive: the one appended to Ubiquiti's installer, or a whole
+//! one such as a decrypted UniFi Network backup. The installer's archive
 //! follows the installer's own program, so every offset it records is short
 //! by that program's length; the shift is found from where the central
 //! directory actually lies. Entries are stored or deflated, ZIP64 fields are
@@ -79,7 +80,7 @@ fn last_eocd(tail: &[u8]) -> Option<usize> {
 
 impl Archive {
     pub fn open(path: &Path) -> Result<Self> {
-        let what = || format!("installer {}", path.display());
+        let what = || format!("open {}", path.display());
         let mut file = File::open(path).context(what)?;
         let len = file.metadata().context(what)?.len();
         let tail_len = len.min(EOCD_LEN + MAX_COMMENT);
@@ -294,11 +295,12 @@ impl Read for Checked {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use std::io::Write;
 
-    fn stored_zip(prefix: &[u8], name: &str, data: &[u8]) -> Vec<u8> {
+    /// A ZIP archive holding `data` stored as `name`, after `prefix`.
+    pub(crate) fn stored_zip(prefix: &[u8], name: &str, data: &[u8]) -> Vec<u8> {
         let crc = crc32fast::hash(data);
         let mut archive = Vec::new();
         archive.extend_from_slice(&LOCAL.to_le_bytes());

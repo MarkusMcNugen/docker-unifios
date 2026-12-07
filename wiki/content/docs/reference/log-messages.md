@@ -35,6 +35,25 @@ Every setting is checked before anything changes, so these come first.
 | `error: the container shares the host's cgroup namespace but /sys/fs/cgroup is read-only; ...` | |
 | `error: /sys/fs/cgroup is <type>, not cgroup2; ...`, `error: this host uses cgroup v1, ...` | UniFi OS's systemd needs cgroup v2 |
 
+## The adopted devices
+
+[How To Choose A Version](../../how-to/choose-a-version/#keep-a-usg-supported) explains the check these lines come from.
+
+| Message | Meaning |
+|---|---|
+| `UniFi OS's update request is dropped: <reason>` | an update from UniFi OS's interface asked for a build that is pinned out, that the channel has caught up with, or that would drop an adopted device |
+| `the backup waiting to be imported, <path>, lists adopted <models>` | a `.unf` in `import`, or at `UNIFIOS_IMPORT_FILE`; `lists no adopted devices` when it has none |
+| `error: the backup waiting to be imported: read the backup <path>: <reason>` | the backup could not be read; replace it or remove it |
+| `error: /unifios/import holds <n> backups (<paths>); keep only the one to import` | |
+| `error: UNIFIOS_IMPORT_FILE names <path>, which is not a file`, `error: UNIFIOS_IMPORT_FILE names <path>: <reason>` | |
+| `no device record yet; the newest automatic backup, <path>, lists adopted <models>` | the first start without `adopted-devices.json` on data UniFi Network has used |
+| `warning: UniFi Network's adopted devices are not known: there is no record at <path>, and <reason>; until the UOS Server Manager has read them, a build whose UniFi Network drops UGW3, UGW4, UGW8, UGWXG is held back or refused` | neither a record nor an automatic backup could be read |
+| `<source> lists the adopted <models>, which UniFi Network <version> and later no longer support` | a legacy gateway is adopted |
+| `holding at UniFi OS Server <version>, the newest whose UniFi Network still supports them: UniFi OS Server <version> bundles UniFi Network <version>, which no longer supports the adopted <models>; UNIFIOS_ALLOW_DEVICE_LOSS=true installs <version> anyway` | `latest`, `stable` or an update from UniFi OS's interface would have dropped the gateway |
+| `error: UniFi OS Server <version> bundles UniFi Network <version>, which no longer supports the adopted <models>, and that cannot be undone; set UOS_VERSION to <version>, the newest that keeps them, or UNIFIOS_ALLOW_DEVICE_LOSS=true to install it anyway` | an exact `UOS_VERSION` |
+| `warning: UniFi OS Server <version> bundles UniFi Network <version>, which no longer supports the adopted <models>; installing it because UNIFIOS_ALLOW_DEVICE_LOSS is true` | |
+| `UniFi Network <version> already ran on this data with UniFi OS Server <version>, and it no longer supports the adopted <models>; no build can keep them now` | |
+
 ## The downgrade check
 
 | Message | Meaning |
@@ -54,6 +73,8 @@ Every setting is checked before anything changes, so these come first.
 | `downloading UniFi OS Server <version> for <platform> from <address>` | with `, resuming at <n> bytes` when an earlier attempt stopped partway |
 | `downloaded <n> of <total> MiB` | every 64 MiB |
 | `installer verified: <n> bytes, SHA-256 <hash>` | the download matched and is in place |
+| `error: UniFi OS Server <version> bundles UniFi Network <version>, which no longer supports the adopted <models>, and that cannot be undone; name a build that keeps them, or set UNIFIOS_ALLOW_DEVICE_LOSS=true to install it anyway` | the installer's own record of its UniFi Network, read before anything is removed, as for an installer `UOS_INSTALLER_URL` names |
+| `error: the installer of UniFi OS Server <version> records no UniFi Network version, so it cannot be checked against the adopted <models>; ...` | a 6.x installer without the record, while a legacy gateway is adopted |
 | `download attempt <n> of 4 failed: <reason>` | the next attempt follows after 2, 4 or 8 s |
 | `error: could not download <address>: <reason>` | the fourth attempt failed |
 
@@ -94,6 +115,8 @@ Every setting is checked before anything changes, so these come first.
 
 | Message | Meaning |
 |---|---|
+| `firewall: packets arriving on <interfaces> can carry the host's connection tracking, so tc's ct action tracks them again in this container` | an ipvlan or macvlan network ([Security Model](../../explanation/security-model/#the-firewall)) |
+| `firewall: packets arriving on <interfaces> can carry the host's connection tracking, and tc's ct action could not be added (<interface>: <reason>), so replies pass by rule: tcp that is not a bare SYN, and udp to ports <first>-<last>` | the same, on a kernel without the ct action |
 | `firewall: inbound tcp <ports> and udp <ports> are open; every other inbound connection is dropped` | [Ports](../ports/) |
 | `UNIFIOS_FIREWALL is false, so no firewall rules are written` | |
 | `no firewall rules are written: network device <name> has hardware behind it, so this network namespace is shared, ...` | host networking, or a namespace that shows a physical device |
@@ -115,4 +138,6 @@ The UOS Server Manager and the discovery relay write to the journal inside the c
 | `manager: connected to UniFi Core's supervisor socket` | |
 | `manager: UniFi Core closed the supervisor socket` | |
 | `manager: <reason>` | the manager could not reach UniFi Core, or the connection broke |
+| `manager: UniFi Network has adopted <models>` | the adopted devices changed, or were read the first time; for a legacy gateway, `; UniFi Network 11.0.0 and later no longer support <model>` follows, and with none, `UniFi Network has adopted no devices` |
+| `manager: could not read UniFi Network's adopted devices: <reason>` | the record keeps what it held |
 | `relay: device discovery arriving on udp 10002 goes on to 127.255.255.255:10001` | the relay is listening |

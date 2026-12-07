@@ -20,6 +20,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::catalog::{self, Build};
+use crate::devices::{self, Limit};
 use crate::error::{Context, Error, Result};
 use crate::system::{self, Mounts};
 use crate::unpack::{self, Rules};
@@ -27,7 +28,9 @@ use crate::{debian, fetch, firewall, layout, log, manager, oci, zipread};
 
 const OWN_DIR: &str = "/.unifios";
 const OVERLAY_DIR: &str = "/.unifios/overlay";
-const STATE_DIR: &str = "/.unifios/state";
+/// The image's own state, in a folder only root can write; backups are
+/// decrypted here too.
+pub(crate) const STATE_DIR: &str = "/.unifios/state";
 
 /// What the container's root holds, written once an unpack has finished.
 #[derive(Debug, Serialize, Deserialize, PartialEq)]
@@ -52,8 +55,15 @@ fn setting(name: &str) -> Result<Option<String>> {
 const FIREWALL: (&str, bool) = ("UNIFIOS_FIREWALL", true);
 const ALLOW_8443: (&str, bool) = ("UNIFIOS_ALLOW_8443", false);
 const ALLOW_DOWNGRADE: (&str, bool) = ("UNIFIOS_ALLOW_DOWNGRADE", false);
+const ALLOW_DEVICE_LOSS: (&str, bool) = ("UNIFIOS_ALLOW_DEVICE_LOSS", false);
 const MANAGER: (&str, bool) = ("UNIFIOS_MANAGER", true);
-const FLAGS: [(&str, bool); 4] = [FIREWALL, ALLOW_8443, ALLOW_DOWNGRADE, MANAGER];
+const FLAGS: [(&str, bool); 5] = [
+    FIREWALL,
+    ALLOW_8443,
+    ALLOW_DOWNGRADE,
+    ALLOW_DEVICE_LOSS,
+    MANAGER,
+];
 
 /// A true-or-false setting, its default when unset.
 fn flag((name, default): (&str, bool)) -> Result<bool> {
@@ -656,6 +666,51 @@ fn set_machine_id(id: &str) -> Result<()> {
     Ok(())
 }
 
+/// Refuses an installer whose UniFi Network, as its own dpkg status records
+/// it, no longer supports a device in `limit`, unless `allow_loss`. A 6.x
+/// installer that records no Network version is refused the same way; a 5.x
+/// one records none, and UniFi Network 11 needs UniFi OS Server 6.
+fn check_bundled_network(
+    archive: &zipread::Archive,
+    build: &Build,
+    limit: Option<&Limit>,
+    allow_loss: bool,
+) -> Result<()> {
+    let Some(limit) = limit else {
+        return Ok(());
+    };
+    let problem = match devices::bundled_network(archive)? {
+        Some(network) => {
+            if catalog::network_key(&network)? < catalog::version_key(&limit.below)? {
+                return Ok(());
+            }
+            format!(
+                "UniFi OS Server {} bundles UniFi Network {network}, which no longer supports {}, and that cannot be undone",
+                build.version,
+                limit.devices_text()
+            )
+        }
+        None if major_of(&build.version)? < 6 => return Ok(()),
+        None => format!(
+            "the installer of UniFi OS Server {} records no UniFi Network version, so it cannot be checked against {}",
+            build.version,
+            limit.devices_text()
+        ),
+    };
+    if allow_loss {
+        log(&format!(
+            "warning: {problem}; installing it because UNIFIOS_ALLOW_DEVICE_LOSS is true"
+        ));
+        return Ok(());
+    }
+    Err(Error::new(format!(
+        "{problem}; name a build that keeps them, or set UNIFIOS_ALLOW_DEVICE_LOSS=true to install it anyway"
+    )))
+}
+
+/// Unpacks `build` into the container's root. Its installer is checked
+/// against the adopted devices `keep` describes before the previous unpack is
+/// removed.
 fn install(
     build: &Build,
     appdata: &Path,
@@ -663,14 +718,8 @@ fn install(
     marker: Option<&Installed>,
     debian_mode: debian::Mode,
     from_5x: bool,
+    keep: &Keep<'_>,
 ) -> Result<Installed> {
-    if marker.is_some()
-        || Path::new("/usr/lib/version").exists()
-        || Path::new("/sbin/init").exists()
-    {
-        log("removing the previous unpack from the container's root");
-        clean_root(mounts)?;
-    }
     let installers = appdata.join("cache").join("installers");
     let installer = installers.join(format!(
         "unifi-os-server-{}-{}",
@@ -678,6 +727,14 @@ fn install(
     ));
     let sha256 = fetch::installer(build, &installer)?;
     let archive = zipread::Archive::open(&installer)?;
+    check_bundled_network(&archive, build, keep.limit, keep.allow_loss)?;
+    if marker.is_some()
+        || Path::new("/usr/lib/version").exists()
+        || Path::new("/sbin/init").exists()
+    {
+        log("removing the previous unpack from the container's root");
+        clean_root(mounts)?;
+    }
     let mounts_json = archive.read_small("mounts.json", 1 << 20)?;
     let portmap = archive.read_small("portmap.json", 1 << 20)?;
     let work = appdata.join("cache").join("unpack");
@@ -748,9 +805,8 @@ fn last_run_path(appdata: &Path, mounts: &Mounts) -> PathBuf {
     }
 }
 
-/// The major version of the build that last ran on the data, when one is
-/// recorded.
-fn last_run_major(record: &Path) -> Result<Option<u32>> {
+/// The build that last started on the data, when one is recorded.
+fn last_run_version(record: &Path) -> Result<Option<String>> {
     let bytes = match fs::read(record) {
         Ok(bytes) => bytes,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
@@ -758,7 +814,16 @@ fn last_run_major(record: &Path) -> Result<Option<u32>> {
     };
     let last: LastRun =
         serde_json::from_slice(&bytes).context(|| format!("parse {}", record.display()))?;
-    major_of(&last.version).map(Some)
+    Ok(Some(last.version))
+}
+
+/// The major version of the build that last ran on the data, when one is
+/// recorded.
+fn last_run_major(record: &Path) -> Result<Option<u32>> {
+    last_run_version(record)?
+        .as_deref()
+        .map(major_of)
+        .transpose()
 }
 
 /// Refuses `version` when it is older than the build that last ran on the
@@ -815,11 +880,13 @@ fn guard_network() -> Result<()> {
     let path = Path::new(STATE_DIR).join("portmap.json");
     let portmap = fs::read(&path).context(|| format!("read {}", path.display()))?;
     let allowed = firewall::allowed(&portmap, flag(ALLOW_8443)?)?;
-    firewall::apply(&allowed).map_err(|error| {
-        Error::new(format!(
-            "{error}; UNIFIOS_FIREWALL=false starts UniFi OS without the firewall"
-        ))
-    })?;
+    firewall::prepare_replies(Path::new("/sys/class/net"))
+        .and_then(|replies| firewall::apply(&allowed, &replies))
+        .map_err(|error| {
+            Error::new(format!(
+                "{error}; UNIFIOS_FIREWALL=false starts UniFi OS without the firewall"
+            ))
+        })?;
     let list = |ports: &BTreeSet<u16>| {
         ports
             .iter()
@@ -914,13 +981,14 @@ struct Requested {
 /// Takes the build an update from UniFi OS's UI asked for when it is newer
 /// than the channel's choice and neither UOS_VERSION nor UOS_INSTALLER_URL
 /// names the build; drops the request once the channel has caught up.
-fn use_requested_build(appdata: &Path, build: &mut Build) -> Result<()> {
+/// Returns whether it took the requested build.
+fn use_requested_build(appdata: &Path, build: &mut Build) -> Result<bool> {
     let path = appdata.join(manager::REQUESTED_BUILD);
     let requested: Requested = match fs::read(&path) {
         Ok(bytes) => {
             serde_json::from_slice(&bytes).context(|| format!("parse {}", path.display()))?
         }
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
         Err(error) => return Err(Error::new(format!("{}: {error}", path.display()))),
     };
     let pinned = setting("UOS_INSTALLER_URL")?.is_some()
@@ -933,7 +1001,7 @@ fn use_requested_build(appdata: &Path, build: &mut Build) -> Result<()> {
         log(
             "UniFi OS's update request is dropped: UOS_VERSION or UOS_INSTALLER_URL names the build",
         );
-        return Ok(());
+        return Ok(false);
     }
     if catalog::version_key(&requested.version)? <= catalog::version_key(&build.version)? {
         remove_any(&path)?;
@@ -941,7 +1009,7 @@ fn use_requested_build(appdata: &Path, build: &mut Build) -> Result<()> {
             "UniFi OS asked for {}, and {} is as new; the request is done",
             requested.version, build.version
         ));
-        return Ok(());
+        return Ok(false);
     }
     let mut wanted = catalog::choose(
         None,
@@ -950,12 +1018,152 @@ fn use_requested_build(appdata: &Path, build: &mut Build) -> Result<()> {
         Some(&requested.size.to_string()),
     )?;
     wanted.version = requested.version;
+    if let Some(listed) = catalog::listed(&wanted.version)?
+        && listed.sha256 == wanted.sha256
+    {
+        wanted.network = listed.network;
+    }
     log(&format!(
         "installing UniFi OS Server {} because UniFi OS's update asked for it",
         wanted.version
     ));
     *build = wanted;
+    Ok(true)
+}
+
+/// How the settings named the build to install.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Asked {
+    /// UOS_VERSION is latest or stable, or unset.
+    Channel,
+    /// An update from UniFi OS's UI asked for the build.
+    Update,
+    /// UOS_VERSION names an exact version.
+    Exact,
+    /// UOS_INSTALLER_URL names the installer.
+    Address,
+}
+
+/// How the settings named the build; `requested` when UniFi OS's update
+/// chose it.
+fn asked(requested: bool) -> Result<Asked> {
+    if setting("UOS_INSTALLER_URL")?.is_some() {
+        return Ok(Asked::Address);
+    }
+    if requested {
+        return Ok(Asked::Update);
+    }
+    Ok(match setting("UOS_VERSION")?.as_deref() {
+        None | Some("latest" | "stable") => Asked::Channel,
+        Some(_) => Asked::Exact,
+    })
+}
+
+/// What decides whether a build keeps the devices UniFi Network has adopted.
+struct Keep<'a> {
+    /// The first UniFi Network version without an adopted device, when one
+    /// applies to this data.
+    limit: Option<&'a Limit>,
+    /// The build that last started on the data.
+    last_run: Option<&'a str>,
+    /// UOS_VERSION, whose channel a held build is taken from.
+    channel: Option<&'a str>,
+    /// UNIFIOS_ALLOW_DEVICE_LOSS.
+    allow_loss: bool,
+    appdata: &'a Path,
+}
+
+/// Whether the data already ran a UniFi Network at or past `limit`, which no
+/// older build reads, so that no build can keep its devices any more.
+fn past_limit(limit: &Limit, last_run: Option<&str>) -> Result<bool> {
+    let Some(last) = last_run else {
+        return Ok(false);
+    };
+    let Some(network) = catalog::network_of(last)? else {
+        return Ok(false);
+    };
+    if catalog::network_key(&network)? < catalog::version_key(&limit.below)? {
+        return Ok(false);
+    }
+    log(&format!(
+        "UniFi Network {network} already ran on this data with UniFi OS Server {last}, and it no longer supports {}; no build can keep them now",
+        limit.devices_text()
+    ));
+    Ok(true)
+}
+
+/// Removes the build UniFi OS's update asked for, saying why.
+fn drop_update_request(appdata: &Path, why: &str) -> Result<()> {
+    remove_any(&appdata.join(manager::REQUESTED_BUILD))?;
+    log(&format!("UniFi OS's update request is dropped: {why}"));
     Ok(())
+}
+
+/// The build to install with the adopted devices kept. `build` stays when
+/// its UniFi Network supports them all, or when the catalog does not record
+/// its Network, as for an installer address, which is checked after the
+/// download. When the channel or UniFi OS's update chose a build that leaves
+/// one behind, the newest build of the channel that keeps them is taken; an
+/// exact build that leaves one behind is refused. UNIFIOS_ALLOW_DEVICE_LOSS
+/// installs `build` anyway.
+fn keep_devices(
+    build: Build,
+    channel_choice: &Build,
+    asked: Asked,
+    keep: &Keep<'_>,
+) -> Result<Build> {
+    let Some(limit) = keep.limit else {
+        return Ok(build);
+    };
+    let below = catalog::version_key(&limit.below)?;
+    let Some(network) = build.network.clone() else {
+        if asked == Asked::Update {
+            drop_update_request(
+                keep.appdata,
+                &format!(
+                    "this image's catalog does not record which UniFi Network UniFi OS Server {} bundles, so it cannot be checked against {}",
+                    build.version,
+                    limit.devices_text()
+                ),
+            )?;
+            return keep_devices(channel_choice.clone(), channel_choice, Asked::Channel, keep);
+        }
+        return Ok(build);
+    };
+    if catalog::network_key(&network)? < below {
+        return Ok(build);
+    }
+    let problem = format!(
+        "UniFi OS Server {} bundles UniFi Network {network}, which no longer supports {}",
+        build.version,
+        limit.devices_text()
+    );
+    if keep.allow_loss {
+        log(&format!(
+            "warning: {problem}; installing it because UNIFIOS_ALLOW_DEVICE_LOSS is true"
+        ));
+        return Ok(build);
+    }
+    let keeper = catalog::newest_keeping(keep.channel, &below, keep.last_run)?;
+    match (asked, keeper) {
+        (Asked::Channel | Asked::Update, Some(keeper)) => {
+            if asked == Asked::Update {
+                drop_update_request(keep.appdata, &problem)?;
+            }
+            log(&format!(
+                "holding at UniFi OS Server {}, the newest whose UniFi Network still supports them: {problem}; UNIFIOS_ALLOW_DEVICE_LOSS=true installs {} anyway",
+                keeper.version, build.version
+            ));
+            Ok(keeper)
+        }
+        (_, Some(keeper)) => Err(Error::new(format!(
+            "{problem}, and that cannot be undone; set UOS_VERSION to {}, the newest that keeps them, or UNIFIOS_ALLOW_DEVICE_LOSS=true to install it anyway",
+            keeper.version
+        ))),
+        (_, None) => Err(Error::new(format!(
+            "{problem}, and that cannot be undone, and no build this image knows keeps them; set UNIFIOS_ALLOW_DEVICE_LOSS=true to install it anyway"
+        ))),
+    }
 }
 
 /// The appdata folder: UNIFIOS_APPDATA, or /unifios.
@@ -969,7 +1177,9 @@ const MANAGER_UNIT: &str = "/etc/systemd/system/unifios-manager.service";
 const MANAGER_WANTS: &str = "/etc/systemd/system/multi-user.target.wants/unifios-manager.service";
 
 /// Installs and enables the UOS Server Manager's systemd service, or removes
-/// it when UNIFIOS_MANAGER is false.
+/// it when UNIFIOS_MANAGER is false. The service is ordered after UniFi
+/// Network's database, so its stop, which reads Network's adopted devices once
+/// more, runs while the database still does.
 fn install_manager(appdata: &Path) -> Result<()> {
     if !flag(MANAGER)? {
         remove_any(Path::new(MANAGER_WANTS))?;
@@ -995,8 +1205,8 @@ fn install_manager(appdata: &Path) -> Result<()> {
         environment.push_str(&format!("Environment=\"{name}={value}\"\n"));
     }
     let unit = format!(
-        "[Unit]\nDescription=UOS Server Manager for docker-unifios\nAfter=unifi-core.service nginx.service\n\n\
-         [Service]\n{environment}ExecStart={OWN_DIR}/unifios manager\n\
+        "[Unit]\nDescription=UOS Server Manager for docker-unifios\nAfter=unifi-core.service nginx.service unifi-mongodb.service\n\n\
+         [Service]\n{environment}ExecStart={OWN_DIR}/unifios manager\nExecStop={OWN_DIR}/unifios record-devices\n\
          Restart=always\nRestartSec=5\n\n[Install]\nWantedBy=multi-user.target\n"
     );
     fs::write(MANAGER_UNIT, unit).context(|| format!("write {MANAGER_UNIT}"))?;
@@ -1071,9 +1281,47 @@ pub fn run() -> Result<Infallible> {
     ));
 
     apply_reset(&appdata, &mounts)?;
-    use_requested_build(&appdata, &mut build)?;
+    let channel_choice = build.clone();
+    let requested = use_requested_build(&appdata, &mut build)?;
 
     let last_run = last_run_path(&appdata, &mounts);
+    let last_version = last_run_version(&last_run)?;
+    let import = devices::import_file(setting("UNIFIOS_IMPORT_FILE")?.as_deref(), &appdata)?;
+    let adopted = devices::adopted_at_start(
+        &appdata,
+        &mounts,
+        import.as_deref(),
+        &Path::new(STATE_DIR).join("backup.zip"),
+    )?;
+    let limit = devices::limit(&adopted)?;
+    match (&adopted, &limit) {
+        (devices::Adopted::Unknown { why }, _) => {
+            let models: Vec<&str> = devices::DROPPED.iter().map(|(model, _)| *model).collect();
+            log(&format!(
+                "warning: UniFi Network's adopted devices are not known: {why}; until the UOS Server Manager has read them, a build whose UniFi Network drops {} is held back or refused",
+                models.join(", ")
+            ));
+        }
+        (devices::Adopted::Known { from, .. }, Some(found)) => log(&format!(
+            "{from} lists {}, which UniFi Network {} and later no longer support",
+            found.devices_text(),
+            found.below
+        )),
+        (devices::Adopted::Known { .. } | devices::Adopted::Nothing, _) => {}
+    }
+    let past = match &limit {
+        Some(found) => past_limit(found, last_version.as_deref())?,
+        None => false,
+    };
+    let channel = setting("UOS_VERSION")?;
+    let keep = Keep {
+        limit: if past { None } else { limit.as_ref() },
+        last_run: last_version.as_deref(),
+        channel: channel.as_deref(),
+        allow_loss: flag(ALLOW_DEVICE_LOSS)?,
+        appdata: &appdata,
+    };
+    let build = keep_devices(build, &channel_choice, asked(requested)?, &keep)?;
     check_downgrade(&last_run, &build.version, flag(ALLOW_DOWNGRADE)?)?;
     let from_5x = last_run_major(&last_run)?.is_some_and(|major| major < 6);
 
@@ -1093,6 +1341,7 @@ pub fn run() -> Result<Infallible> {
             other.as_ref(),
             debian_mode,
             from_5x,
+            &keep,
         )?,
     };
     if debian_mode == debian::Mode::Latest {
@@ -1337,11 +1586,145 @@ mod tests {
             url: "u".into(),
             size: None,
             sha256: Some("h".into()),
+            network: None,
         };
         assert!(is_installed(&marker, &build));
         build.sha256 = Some("other".into());
         assert!(!is_installed(&marker, &build));
         build.sha256 = None;
         assert!(is_installed(&marker, &build));
+    }
+
+    fn usg_limit() -> Limit {
+        let adopted = devices::Adopted::Known {
+            models: ["UGW3".to_string(), "US8P60".to_string()].into(),
+            from: "test".to_string(),
+        };
+        devices::limit(&adopted).unwrap().unwrap()
+    }
+
+    /// A build like 6.0.24 whose UniFi Network drops the USG.
+    fn network_11_build() -> Build {
+        let mut build = catalog::choose(Some("6.0.24"), None, None, None).unwrap();
+        build.version = "9.9.9".to_string();
+        build.network = Some("11.0.5-1-1".to_string());
+        build
+    }
+
+    #[test]
+    fn holds_a_channel_build_that_would_drop_an_adopted_device() {
+        let appdata = crate::scratch::folder("keep-devices");
+        let limit = usg_limit();
+        let keep = Keep {
+            limit: Some(&limit),
+            last_run: None,
+            channel: None,
+            allow_loss: false,
+            appdata: &appdata,
+        };
+        let newer = network_11_build();
+        let held = keep_devices(newer.clone(), &newer, Asked::Channel, &keep).unwrap();
+        assert_ne!(held.version, "9.9.9");
+        let held_network = catalog::network_key(held.network.as_deref().unwrap()).unwrap();
+        assert!(held_network < catalog::version_key(&limit.below).unwrap());
+
+        let refused = keep_devices(newer.clone(), &newer, Asked::Exact, &keep).unwrap_err();
+        assert!(refused.to_string().contains("UGW3"));
+        assert!(
+            refused
+                .to_string()
+                .contains("UNIFIOS_ALLOW_DEVICE_LOSS=true")
+        );
+
+        let kept = catalog::choose(Some("6.0.24"), None, None, None).unwrap();
+        let same = keep_devices(kept.clone(), &kept, Asked::Exact, &keep).unwrap();
+        assert_eq!(same.version, "6.0.24");
+
+        let allowed = Keep {
+            allow_loss: true,
+            ..keep
+        };
+        let installed = keep_devices(newer.clone(), &newer, Asked::Exact, &allowed).unwrap();
+        assert_eq!(installed.version, "9.9.9");
+
+        let nothing = Keep {
+            limit: None,
+            allow_loss: false,
+            ..allowed
+        };
+        let free = keep_devices(newer.clone(), &newer, Asked::Channel, &nothing).unwrap();
+        assert_eq!(free.version, "9.9.9");
+        fs::remove_dir_all(&appdata).unwrap();
+    }
+
+    #[test]
+    fn drops_an_update_request_that_would_drop_an_adopted_device() {
+        let appdata = crate::scratch::folder("keep-update");
+        let request = appdata.join(manager::REQUESTED_BUILD);
+        fs::write(&request, "{}").unwrap();
+        let limit = usg_limit();
+        let keep = Keep {
+            limit: Some(&limit),
+            last_run: None,
+            channel: None,
+            allow_loss: false,
+            appdata: &appdata,
+        };
+        let channel_choice = catalog::choose(Some("6.0.24"), None, None, None).unwrap();
+        let held = keep_devices(network_11_build(), &channel_choice, Asked::Update, &keep).unwrap();
+        assert_ne!(held.version, "9.9.9");
+        assert!(!request.exists());
+
+        fs::write(&request, "{}").unwrap();
+        let mut unlisted = network_11_build();
+        unlisted.network = None;
+        let fallback = keep_devices(unlisted, &channel_choice, Asked::Update, &keep).unwrap();
+        assert_eq!(fallback.version, "6.0.24");
+        assert!(!request.exists());
+        fs::remove_dir_all(&appdata).unwrap();
+    }
+
+    #[test]
+    fn refuses_an_installer_whose_network_drops_an_adopted_device() {
+        let dir = crate::scratch::folder("bundled-network");
+        let path = dir.join("installer");
+        let status = b"Package: unifi\nVersion: 11.0.5-1-1\n";
+        fs::write(
+            &path,
+            crate::zipread::tests::stored_zip(b"program", "x.dpkg.status", status),
+        )
+        .unwrap();
+        let archive = zipread::Archive::open(&path).unwrap();
+        let limit = usg_limit();
+        let build = network_11_build();
+        assert!(check_bundled_network(&archive, &build, Some(&limit), false).is_err());
+        assert!(check_bundled_network(&archive, &build, Some(&limit), true).is_ok());
+        assert!(check_bundled_network(&archive, &build, None, false).is_ok());
+
+        let silent = dir.join("silent-installer");
+        fs::write(
+            &silent,
+            crate::zipread::tests::stored_zip(b"", "mounts.json", b"{}"),
+        )
+        .unwrap();
+        let silent = zipread::Archive::open(&silent).unwrap();
+        assert!(check_bundled_network(&silent, &build, Some(&limit), false).is_err());
+        let mut old = build.clone();
+        old.version = "5.1.42".to_string();
+        assert!(check_bundled_network(&silent, &old, Some(&limit), false).is_ok());
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn reads_the_build_that_last_ran() {
+        let dir = crate::scratch::folder("last-version");
+        let record = dir.join("last-run.json");
+        assert_eq!(last_run_version(&record).unwrap(), None);
+        record_last_run(&record, "6.0.24").unwrap();
+        assert_eq!(
+            last_run_version(&record).unwrap().as_deref(),
+            Some("6.0.24")
+        );
+        fs::remove_dir_all(&dir).unwrap();
     }
 }
