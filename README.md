@@ -68,6 +68,7 @@ Ubiquiti ships UniFi OS Server as an installer that runs the system under Podman
 | `UNIFIOS_ALLOW_DOWNGRADE` | `false` | `true` installs an older build over data a newer one has run on |
 | `UNIFIOS_ALLOW_DEVICE_LOSS` | `false` | `true` installs a build whose UniFi Network no longer supports an adopted device, such as a USG |
 | `UNIFIOS_IMPORT_FILE` | | a UniFi Network backup elsewhere than `/unifios/import`, which each start reads and setup offers to restore |
+| `UNIFIOS_MANAGER` | `true` | `false` leaves out the UOS Server Manager, which carries out updates, resets and restarts asked for in UniFi OS, offers setup the backup, and keeps the adopted-device record |
 | `UNIFIOS_DEBIAN_UPDATES` | `tested` | `none` keeps Ubiquiti's packages; `latest` installs Debian's newest fixes at each start |
 | `UNIFIOS_COLOR` | `always` | the start's banner and log lines in color; `auto` only with a terminal, `never` plain, as `NO_COLOR` also asks |
 | `UOS_INSTALLER_URL` | | an installer on Ubiquiti's servers that is not in the catalog, with `UOS_INSTALLER_SHA256` and `UOS_INSTALLER_SIZE` |

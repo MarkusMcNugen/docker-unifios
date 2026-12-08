@@ -14,7 +14,7 @@ Every setting is checked before anything changes, so these come first.
 | Message | Meaning |
 |---|---|
 | `error: UNIFIOS_COLOR is always, auto or never, not "<value>"` | written plain, before the banner |
-| `error: UNIFIOS_FIREWALL is true or false, not "<value>"`, and the same for `UNIFIOS_ALLOW_8443`, `UNIFIOS_ALLOW_DOWNGRADE` and `UNIFIOS_ALLOW_DEVICE_LOSS` | |
+| `error: UNIFIOS_FIREWALL is true or false, not "<value>"`, and the same for `UNIFIOS_ALLOW_8443`, `UNIFIOS_ALLOW_DOWNGRADE`, `UNIFIOS_ALLOW_DEVICE_LOSS` and `UNIFIOS_MANAGER` | |
 | `error: UOS_SYSTEM_IP "<value>" is not a host name or address` | only letters, digits, `.`, `-` and `:` are taken |
 | `error: UOS_UUID <value> is not a version 5 UUID` | |
 | `error: UOS_VERSION is latest, stable or a version such as 5.1.42: version <value>: <reason>` | |
@@ -130,6 +130,7 @@ Every setting is checked before anything changes, so these come first.
 
 | Message | Meaning |
 |---|---|
+| `UNIFIOS_MANAGER is false, so the UOS Server Manager does not run` | its systemd service is removed from the container's root ([Environment Variables](../environment-variables/)) |
 | `starting UniFi OS Server <version> with <command>` | the last line; the bootstrapper becomes systemd |
 
 ## The image's services

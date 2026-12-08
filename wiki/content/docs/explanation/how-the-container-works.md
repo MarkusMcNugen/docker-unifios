@@ -16,7 +16,7 @@ The image holds one program, the bootstrapper: a static Rust binary in an otherw
 7. **The address devices inform at.** With `UOS_SYSTEM_IP` set, UniFi Network's `system.properties` gets it as `system_ip`.
 8. **The identity.** The install's UUID is the one UniFi OS saved in `/data/uos_uuid`, or else `UOS_UUID`, or else a new version 5 UUID. The machine ID is made from it. Ubiquiti's image gives every install of a build the same machine ID; this one is the install's own, and stays the same through restarts, recreates and changes of build.
 9. **The firewall.** An nftables table in the container's network namespace lets in the ports the installer publishes, the web interface and device discovery, and drops every other inbound connection ([Ports](../../reference/ports/)). A namespace shared with the host gets no rules.
-10. **The image's services.** Two systemd services of the image's own join UniFi OS's: the UOS Server Manager and the discovery relay, both described below.
+10. **The image's services.** Two systemd services of the image's own join UniFi OS's: the UOS Server Manager, unless `UNIFIOS_MANAGER` is false, and the discovery relay, both described below.
 11. **The record.** The build is written to `last-run.json` for the downgrade check of later starts.
 12. **systemd.** The bootstrapper replaces itself with the image's own start command, systemd, in the environment Ubiquiti's launcher gives it: `container=podman`, the product's name and model, the platform, the build's version and the install's UUID.
 
