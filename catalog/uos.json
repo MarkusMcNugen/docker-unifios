@@ -6,7 +6,7 @@
   "builds": [
     {
       "version": "6.0.24",
-      "channel": "release-candidate",
+      "channel": "official",
       "platform": "linux-x64",
       "url": "https://fw-download.ubnt.com/data/unifi-os-server/e092-linux-x64-6.0.24-505c8a4f-4ea0-58f5-8d6b-51c934151388.24-x64",
       "size": 757100887,
@@ -15,7 +15,7 @@
     },
     {
       "version": "6.0.24",
-      "channel": "release-candidate",
+      "channel": "official",
       "platform": "linux-arm64",
       "url": "https://fw-download.ubnt.com/data/unifi-os-server/35c8-linux-arm64-6.0.24-9879694c-4a03-5aaf-97fd-5882a7b19704.24-arm64",
       "size": 744336140,
