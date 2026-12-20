@@ -3,9 +3,9 @@ title: How To Move From The Classic Controller
 weight: 5
 ---
 
-A backup of the classic UniFi Network application, a `.unf` file, restores into UniFi OS Server during setup or after it. Each way brings back the networks and the adopted devices the backup holds; the image's tests restore a backup from UniFi Network 7.2.92 each way. Ubiquiti's [Backups and Migration in UniFi](https://help.ui.com/hc/en-us/articles/360008976393-Backups-and-Migration-in-UniFi) shows where the classic application downloads its backup.
+A backup of the classic UniFi Network application, a `.unf` file, restores into UniFi OS Server during setup or after it. Each way brings back the networks and the adopted devices in the backup; the image's tests restore a backup from UniFi Network 7.2.92 each way. Ubiquiti's [Backups and Migration in UniFi](https://help.ui.com/hc/en-us/articles/360008976393-Backups-and-Migration-in-UniFi) shows where the classic application downloads its backup.
 
-Put the backup in the appdata volume's `import` folder before the container's first start, `/mnt/user/appdata/unifios/import` on Unraid, or name it with `UNIFIOS_IMPORT_FILE` ([Environment Variables](../../reference/environment-variables/)). The start reads the devices the backup has adopted, and while it holds a USG, or another gateway UniFi Network 11 no longer supports, installs a build whose UniFi Network still supports it ([How To Choose A Version](../choose-a-version/#keep-a-usg-supported)).
+Put the backup in the appdata volume's `import` folder before the container's first start, `/mnt/user/appdata/unifios/import` on Unraid, or name it with `UNIFIOS_IMPORT_FILE` ([Environment Variables](../../reference/environment-variables/)). The start reads the devices the backup has adopted, and while they include a USG, or another gateway UniFi Network 11 no longer supports, installs a build whose UniFi Network still supports it ([How To Choose A Version](../choose-a-version/#keep-a-usg-supported)).
 
 ## During setup, with a UI account
 

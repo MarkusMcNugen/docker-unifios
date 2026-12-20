@@ -1,7 +1,7 @@
 //! The container's first process. It readies the cgroup tree and drops
 //! SYS_ADMIN before anything else, makes sure the chosen UniFi OS Server
 //! build is unpacked into the container's root, gives the install a machine
-//! ID of its own, writes the container's inbound firewall, and hands the
+//! ID of its own, writes the container's inbound firewall, and passes the
 //! process to Ubiquiti's own entrypoint with the environment Ubiquiti's
 //! launcher gives it; that entrypoint starts systemd.
 
@@ -32,7 +32,7 @@ const OVERLAY_DIR: &str = "/.unifios/overlay";
 /// decrypted here too.
 pub(crate) const STATE_DIR: &str = "/.unifios/state";
 
-/// What the container's root holds, written once an unpack has finished.
+/// What is in the container's root, written once an unpack has finished.
 #[derive(Debug, Serialize, Deserialize, PartialEq)]
 struct Installed {
     version: String,
@@ -340,7 +340,7 @@ fn check_settings() -> Result<()> {
 }
 
 /// Refuses an appdata folder that other users cannot pass through: UniFi
-/// OS's services run as users of their own and reach their data through it.
+/// OS's services run as users of their own and open their data through it.
 /// A folder that does not exist yet is left to the layout.
 fn check_appdata_mode(appdata: &Path) -> Result<()> {
     let meta = match fs::metadata(appdata) {
@@ -351,7 +351,7 @@ fn check_appdata_mode(appdata: &Path) -> Result<()> {
     let mode = meta.permissions().mode() & 0o7777;
     if mode & 0o001 == 0 {
         return Err(Error::new(format!(
-            "{} is mode {mode:04o}, so UniFi OS's services, which run as users of their own, cannot reach their data in it; run chmod 711 or chmod 755 on the host folder mapped to it",
+            "{} is mode {mode:04o}, so UniFi OS's services, which run as users of their own, cannot open their data in it; run chmod 711 or chmod 755 on the host folder mapped to it",
             appdata.display()
         )));
     }
@@ -388,7 +388,7 @@ const TRIXIE_UPDATER: &str = "/persistent/migrate60/uof-updater";
 
 /// Moves every entry of `old` into `new` while `new` is empty or absent, as
 /// Ubiquiti's installer moves UniFi Network's data when it moves an install
-/// from 5.x to 6.x; returns how many entries moved. A `new` that holds files
+/// from 5.x to 6.x; returns how many entries moved. A `new` that has files
 /// is left alone and nothing moves.
 fn move_network_data(old: &Path, new: &Path) -> Result<usize> {
     let entries: Vec<PathBuf> = match fs::read_dir(old) {
@@ -406,7 +406,7 @@ fn move_network_data(old: &Path, new: &Path) -> Result<usize> {
         Ok(mut dir) => {
             if dir.next().is_some() {
                 log(&format!(
-                    "warning: {} already holds files, so UniFi Network's data stays in {}",
+                    "warning: {} already has files in it, so UniFi Network's data stays in {}",
                     new.display(),
                     old.display()
                 ));
@@ -438,7 +438,7 @@ fn place_trixie_updater(archive: &zipread::Archive, dest: &Path) -> Result<()> {
         .find(|e| e.name == "trixie.uof.updater")
     else {
         log(
-            "warning: this installer carries no trixie.uof.updater, so UniFi OS repeats its 5.x migration steps at each start",
+            "warning: this installer has no trixie.uof.updater, so UniFi OS repeats its 5.x migration steps at each start",
         );
         return Ok(());
     };
@@ -521,7 +521,7 @@ fn check_host(address: &str) -> Result<()> {
     }
 }
 
-/// Tells UniFi Network the address devices reach it at, as its
+/// Tells UniFi Network the address devices connect to it at, as its
 /// system_ip property.
 fn set_system_ip(major: u32, address: &str) -> Result<()> {
     check_host(address)?;
@@ -654,7 +654,7 @@ fn strip_setid_after_dpkg() -> Result<()> {
 }
 
 /// Makes this install its own snakeoil key and certificate: Ubiquiti's image
-/// carries the pair made when it was built, the same in every install. A
+/// has the pair made when it was built, the same in every install. A
 /// failure is logged and the start goes on.
 fn renew_snakeoil() -> Result<()> {
     let key = Path::new("/etc/ssl/private/ssl-cert-snakeoil.key");
@@ -705,7 +705,7 @@ fn add_own_paths(persistent: &mut Vec<(String, PathBuf)>) -> Result<()> {
 
 /// This install's machine ID, made from its UOS_UUID in the shape systemd
 /// gives a random one. journald names its folder after the machine ID and
-/// each of Ubiquiti's builds carries a different fixed one, so this keeps
+/// each of Ubiquiti's builds has a different fixed one, so this keeps
 /// one journal folder across updates.
 fn machine_id(uos_uuid: &str) -> String {
     let mut hasher = Sha256::new();
@@ -719,7 +719,7 @@ fn machine_id(uos_uuid: &str) -> String {
     data_encoding::HEXLOWER.encode(&bytes)
 }
 
-/// Writes `text` to `path` unless it already holds it, following a symlink;
+/// Writes `text` to `path` unless it already contains it, following a symlink;
 /// returns whether it wrote.
 fn write_if_changed(path: &Path, text: &str) -> Result<bool> {
     match fs::read_to_string(path) {
@@ -1011,7 +1011,7 @@ fn utc_stamp(seconds: u64) -> Result<String> {
     ))
 }
 
-/// Moves UniFi OS's data aside when a reset from its UI asked for it: every
+/// Moves UniFi OS's data aside when a reset was requested in its UI: every
 /// folder and file in appdata except the installer cache, the import folder
 /// and earlier resets goes into appdata/reset-<UTC date and time>/, and the
 /// root is unpacked afresh. Nothing is deleted.
@@ -1025,7 +1025,7 @@ fn apply_reset(appdata: &Path, mounts: &Mounts) -> Result<()> {
     if !mounts.is_mount_point(appdata) {
         remove_any(&marker)?;
         log(
-            "warning: UniFi OS asked for a reset, but it keeps its data in volumes of their own; empty them by hand to reset",
+            "warning: a reset was requested in UniFi OS, but it keeps its data in volumes of their own; empty them by hand to reset",
         );
         return Ok(());
     }
@@ -1050,13 +1050,13 @@ fn apply_reset(appdata: &Path, mounts: &Mounts) -> Result<()> {
     remove_any(&marker)?;
     remove_any(&Path::new(STATE_DIR).join("installed.json"))?;
     log(&format!(
-        "reset as UniFi OS asked: moved {moved} folders and files to {}; UniFi OS starts fresh",
+        "reset as requested in UniFi OS: moved {moved} folders and files to {}; UniFi OS starts fresh",
         folder.display()
     ));
     Ok(())
 }
 
-/// The build an update from UniFi OS's UI asked for, as the manager keeps it.
+/// The build an update requested in UniFi OS's UI names, as the manager keeps it.
 #[derive(Debug, Deserialize)]
 struct Requested {
     version: String,
@@ -1065,7 +1065,7 @@ struct Requested {
     size: u64,
 }
 
-/// Takes the build an update from UniFi OS's UI asked for when it is newer
+/// Takes the build an update requested in UniFi OS's UI names when it is newer
 /// than the channel's choice and neither UOS_VERSION nor UOS_INSTALLER_URL
 /// names the build; drops the request once the channel has caught up.
 /// Returns whether it took the requested build.
@@ -1093,7 +1093,7 @@ fn use_requested_build(appdata: &Path, build: &mut Build) -> Result<bool> {
     if catalog::version_key(&requested.version)? <= catalog::version_key(&build.version)? {
         remove_any(&path)?;
         log(&format!(
-            "UniFi OS asked for {}, and {} is as new; the request is done",
+            "the update requested in UniFi OS named {}, and {} is as new; the request is done",
             requested.version, build.version
         ));
         return Ok(false);
@@ -1111,7 +1111,7 @@ fn use_requested_build(appdata: &Path, build: &mut Build) -> Result<bool> {
         wanted.network = listed.network;
     }
     log(&format!(
-        "installing UniFi OS Server {} because UniFi OS's update asked for it",
+        "installing UniFi OS Server {}, the build an update requested in UniFi OS names",
         wanted.version
     ));
     *build = wanted;
@@ -1120,8 +1120,8 @@ fn use_requested_build(appdata: &Path, build: &mut Build) -> Result<bool> {
 
 /// With UOS_VERSION=live, takes the newest UniFi OS Server on Ubiquiti's
 /// release posts when it is newer than `build`, the catalog's newest. When
-/// the posts cannot be read, `build` stays and the start says so in warning
-/// lines. Returns whether it took a build from the posts.
+/// the posts cannot be read, `build` stays and the start logs warnings about
+/// it. Returns whether it took a build from the posts.
 fn look_up_live(build: &mut Build) -> Result<bool> {
     let platform = catalog::platform()?;
     let found = match live::newest(platform) {
@@ -1166,7 +1166,7 @@ fn look_up_live(build: &mut Build) -> Result<bool> {
 enum Asked {
     /// UOS_VERSION is latest, live or stable, or unset.
     Channel,
-    /// An update from UniFi OS's UI asked for the build.
+    /// An update requested in UniFi OS's UI named the build.
     Update,
     /// UOS_VERSION is live, and Ubiquiti's release posts named a build newer
     /// than the catalog's.
@@ -1195,14 +1195,14 @@ fn asked(requested: bool, live: bool) -> Result<Asked> {
     })
 }
 
-/// What decides whether a build keeps the devices UniFi Network has adopted.
+/// What sets whether a build keeps the devices UniFi Network has adopted.
 struct Keep<'a> {
     /// The first UniFi Network version without an adopted device, when one
     /// applies to this data.
     limit: Option<&'a Limit>,
     /// The build that last started on the data.
     last_run: Option<&'a str>,
-    /// UOS_VERSION, whose channel a held build is taken from.
+    /// UOS_VERSION, whose channel the build installed in place of a newer one is taken from.
     channel: Option<&'a str>,
     /// UNIFIOS_ALLOW_DEVICE_LOSS.
     allow_loss: bool,
@@ -1228,7 +1228,7 @@ fn past_limit(limit: &Limit, last_run: Option<&str>) -> Result<bool> {
     Ok(true)
 }
 
-/// Removes the build UniFi OS's update asked for, saying why.
+/// Removes the build UniFi OS's update request named, logging why.
 fn drop_update_request(appdata: &Path, why: &str) -> Result<()> {
     remove_any(&appdata.join(manager::REQUESTED_BUILD))?;
     log(&format!("UniFi OS's update request is dropped: {why}"));
@@ -1295,7 +1295,7 @@ fn keep_devices(
                 drop_update_request(keep.appdata, &problem)?;
             }
             log(&format!(
-                "holding at UniFi OS Server {}, the newest whose UniFi Network still supports them: {problem}; UNIFIOS_ALLOW_DEVICE_LOSS=true installs {} anyway",
+                "staying at UniFi OS Server {}, the newest whose UniFi Network still supports them: {problem}; UNIFIOS_ALLOW_DEVICE_LOSS=true installs {} anyway",
                 keeper.version, build.version
             ));
             Ok(keeper)
@@ -1339,7 +1339,7 @@ fn install_manager() -> Result<()> {
         };
         if value.contains(['"', '\\', '\n', '%', '$']) {
             return Err(Error::new(format!(
-                "{name} {value:?} holds a character a systemd unit cannot carry as written"
+                "{name} {value:?} has a character a systemd unit cannot store as written"
             )));
         }
         environment.push_str(&format!("Environment=\"{name}={value}\"\n"));
@@ -1430,7 +1430,7 @@ pub fn run() -> Result<Infallible> {
     )?;
     if build.version == "given by address" {
         build.version = version_in_url(&build.url).ok_or_else(|| {
-            Error::new("the installer's file name holds no version; give an exact UOS_VERSION beside UOS_INSTALLER_URL")
+            Error::new("the installer's file name has no version in it; give an exact UOS_VERSION beside UOS_INSTALLER_URL")
         })?;
     }
     if build.channel == "given by address"
@@ -1470,7 +1470,7 @@ pub fn run() -> Result<Infallible> {
         (devices::Adopted::Unknown { why }, _) => {
             let models: Vec<&str> = devices::DROPPED.iter().map(|(model, _)| *model).collect();
             log(&format!(
-                "warning: UniFi Network's adopted devices are not known: {why}; until the UOS Server Manager has read them, a build whose UniFi Network drops {} is held back or refused",
+                "warning: UniFi Network's adopted devices are not known: {why}; until the UOS Server Manager has read them, a build whose UniFi Network drops {} is skipped or refused",
                 models.join(", ")
             ));
         }
@@ -1826,7 +1826,7 @@ mod tests {
     }
 
     #[test]
-    fn holds_a_channel_build_that_would_drop_an_adopted_device() {
+    fn skips_a_channel_build_that_would_drop_an_adopted_device() {
         let appdata = crate::scratch::folder("keep-devices");
         let limit = usg_limit();
         let keep = Keep {

@@ -20,12 +20,12 @@ use crate::error::{Context, Error, Result};
 use crate::{fetch, log};
 
 const SNAPSHOT: &str = include_str!("../catalog/debian.json");
-/// The script dpkg and apt ask before starting a service; exit status 101
+/// The script dpkg and apt consult before starting a service; exit status 101
 /// refuses every start, since nothing may start before systemd does.
 const POLICY: &str = "/usr/sbin/policy-rc.d";
 /// dpkg's configuration folder. Ubiquiti's hooks there run their scripts
 /// through systemd-cat, which fails until journald runs, so each file that
-/// names systemd-cat is held in HOOKS_HELD, outside it, while dpkg runs
+/// names systemd-cat is moved to HOOKS_HELD, outside it, while dpkg runs
 /// before systemd.
 const DPKG_CONFIG: &str = "/etc/dpkg/dpkg.cfg.d";
 const HOOKS_HELD: &str = "/etc/dpkg/held-by-unifios";
@@ -142,7 +142,7 @@ fn hold_journal_hooks(config: &Path, held: &Path) -> Result<Vec<OsString>> {
         {
             fs::create_dir_all(held).context(|| format!("create {}", held.display()))?;
             fs::rename(&path, held.join(entry.file_name()))
-                .context(|| format!("hold {} aside", path.display()))?;
+                .context(|| format!("move {} aside", path.display()))?;
             names.push(entry.file_name());
         }
     }
@@ -163,7 +163,7 @@ fn restore_journal_hooks(config: &Path, held: &Path, names: &[OsString]) -> Resu
 
 /// Runs `run` as dpkg and apt need before systemd starts: a policy-rc.d that
 /// refuses every service start is put in place unless the root already has
-/// one, and Ubiquiti's journald hooks are held aside; both are undone
+/// one, and Ubiquiti's journald hooks are moved aside; both are undone
 /// afterwards.
 fn before_systemd<T>(run: impl FnOnce() -> T) -> Result<T> {
     let policy = Path::new(POLICY);
@@ -313,7 +313,7 @@ mod tests {
     }
 
     #[test]
-    fn holds_only_the_hooks_that_run_through_systemd_cat_and_puts_them_back() {
+    fn moves_aside_only_the_hooks_that_run_through_systemd_cat_and_puts_them_back() {
         let dir = crate::scratch::folder("dpkg-hooks");
         let config = dir.join("dpkg.cfg.d");
         let held = dir.join("held");

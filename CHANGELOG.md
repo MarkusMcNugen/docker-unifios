@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Log lines, errors and the wiki are reworded in plain language; the Log messages page lists each line as the start now writes it.
+
+## 2026.12.20
+
 - First release of the image: UniFi OS Server installed on the first start from Ubiquiti's own installer, checked against Ubiquiti's SHA-256, with every ZIP entry's CRC and every image layer's digest checked.
 - `UOS_VERSION` chooses `latest` (release candidates included), `stable` or an exact build from `catalog/uos.json`; builds below 5.0.8 are refused.
 - An nftables firewall inside the container opens only Ubiquiti's published ports, the web interface and device discovery; `UNIFIOS_ALLOW_8443` opens tcp 8443.
@@ -12,7 +16,7 @@
 - Each build's tested Debian security updates are installed before UniFi OS starts, checked against pinned SHA-256s; when one cannot be had, UniFi OS starts on Ubiquiti's packages.
 - `UNIFIOS_DEBIAN_UPDATES=none` keeps Ubiquiti's packages as shipped, and `latest` installs Debian's newest fixes at each start.
 - An appdata folder other users cannot pass through, such as mode 700, is refused at start with the fix, instead of UniFi OS failing on it.
-- Each install makes its own snakeoil key and certificate, where Ubiquiti's image carries one pair for every install.
+- Each install makes its own snakeoil key and certificate, where Ubiquiti's image has one pair for every install.
 - A container without a virtual eth0, as under host networking or `--network none`, is refused at start with the fix, instead of UniFi OS failing on "Invalid MAC address:".
 - Moving from a 5.x build to a 6.x build moves UniFi Network's data from `/var/lib/unifi` to `/data/unifi/data` and lets UniFi OS finish its own migration, as Ubiquiti's installer does.
 - 6.x builds get the APP_VERSION their entrypoint expects, so UniFi OS reads its version as Ubiquiti's own setup gives it.
@@ -21,9 +25,9 @@
 - A backup in `appdata/import`, or at `UNIFIOS_IMPORT_FILE`, has its adopted devices read at each start, so a new container installs a build that keeps them before the backup is restored.
 - A start opens with a banner: the UniFi OS wordmark, the image's tag, its author and its repository. Its log lines are colored by what they report, errors red, warnings yellow, the firewall and finished steps green; `UNIFIOS_COLOR=never` or `NO_COLOR` writes them plain, and `auto` colors them only with a terminal.
 - With a UI account signed in, UniFi OS setup's Import Your Existing UniFi Network step offers the backup waiting in `appdata/import`, or at `UNIFIOS_IMPORT_FILE`, and restores it; the copy in `import` is removed once setup has it or has finished without it.
-- A support file UniFi OS builds holds a `unifios` folder: the build installed, the published ports, the settings the start read, the last-run and adopted-device records, UniFi OS's last reported state, any waiting update or reset, and the journal of the UOS Server Manager and the discovery relay. No backup goes in.
-- `UOS_VERSION=live` reads Ubiquiti's release posts at each start and installs a release newer than the image's catalog; when the posts cannot be read, the start installs the catalog's newest and says so in three warning lines.
-- UniFi OS builds a support file under Podman's default pids limit: the start lifts systemd's default task limit, which held each service to 15% of the container's limit, too few tasks for UniFi Core's support-file worker.
+- A support file UniFi OS builds has a `unifios` folder: the build installed, the published ports, the settings the start read, the last-run and adopted-device records, UniFi OS's last reported state, any waiting update or reset, and the journal of the UOS Server Manager and the discovery relay. No backup goes in.
+- `UOS_VERSION=live` reads Ubiquiti's release posts at each start and installs a release newer than the image's catalog; when the posts cannot be read, the start installs the catalog's newest and logs three warnings about it.
+- UniFi OS builds a support file under Podman's default pids limit: the start lifts systemd's default task limit, which limited each service to 15% of the container's limit, too few tasks for UniFi Core's support-file worker.
 - A container run with `--ulimit core=-1`, as the quick start and the Unraid template run it, starts without systemd's `Failed to set RLIMIT_CORE: Operation not permitted`, and every UniFi OS service keeps a core-dump limit of 0, so none writes a core dump.
 - An unpack makes the install's snakeoil key without debconf's lines about the frontends it cannot use in a container.
 - When a security module refuses the cgroup tree's remount, as Docker's AppArmor profile does on a host with AppArmor such as Ubuntu, the start's error says to add `--security-opt apparmor=unconfined` in place of the SYS_ADMIN advice.

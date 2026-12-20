@@ -87,7 +87,7 @@ impl Archive {
         let tail_start = len - tail_len;
         let tail = read_at(&mut file, tail_start, tail_len as usize)?;
         let eocd_in_tail = last_eocd(&tail)
-            .ok_or_else(|| Error::new(format!("{} holds no ZIP archive", path.display())))?;
+            .ok_or_else(|| Error::new(format!("{} has no ZIP archive in it", path.display())))?;
         let eocd_pos = tail_start + eocd_in_tail as u64;
         let eocd = &tail[eocd_in_tail..];
         let mut count = u64::from(u16_at(eocd, 10)?);
@@ -208,7 +208,7 @@ impl Archive {
             .ok_or_else(|| Error::new(format!("the installer's archive has no {name}")))
     }
 
-    /// A reader of one entry's uncompressed bytes. Reaching its end fails
+    /// A reader of one entry's uncompressed bytes. Reading to its end fails
     /// unless the length and CRC-32 match the central directory.
     pub fn reader(&self, entry: &Entry) -> Result<Box<dyn Read + Send>> {
         let mut file =
@@ -299,7 +299,7 @@ pub(crate) mod tests {
     use super::*;
     use std::io::Write;
 
-    /// A ZIP archive holding `data` stored as `name`, after `prefix`.
+    /// A ZIP archive with `data` stored as `name`, after `prefix`.
     pub(crate) fn stored_zip(prefix: &[u8], name: &str, data: &[u8]) -> Vec<u8> {
         let crc = crc32fast::hash(data);
         let mut archive = Vec::new();

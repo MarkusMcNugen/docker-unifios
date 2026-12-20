@@ -107,7 +107,7 @@ On Docker's bridge, publish the ports your devices and features use, with host U
 
 - The image contains only the bootstrapper: a static Rust program in a `FROM scratch` image. UniFi OS comes from Ubiquiti's own servers, over HTTPS only, and nothing is unpacked before every check has passed.
 - The start needs SYS_ADMIN once, to make the container's private cgroup tree writable for systemd, then drops it from every capability set; UniFi OS runs without it.
-- The firewall is one nftables table in the container's own network namespace, written before UniFi OS starts. A namespace that shows the host's devices or another program's sockets is left without rules, so host networking never has the host's firewall touched. On an ipvlan or macvlan network such as Unraid's br0, where packets can arrive carrying the host's connection tracking, tc's ct action tracks them again in the container, or, on a kernel without it, replies pass by their shape.
+- The firewall is one nftables table in the container's own network namespace, written before UniFi OS starts. A namespace that shows the host's devices or another program's sockets is left without rules, so host networking never has the host's firewall touched. On an ipvlan or macvlan network such as Unraid's br0, where packets can arrive already tracked by the host's connection tracking, tc's ct action tracks them again in the container, or, on a kernel without it, replies pass by their shape.
 - Setuid and setgid bits stay only on sudo, which UniFi OS's services use, and on D-Bus's activation helper.
 - Builds before 5.0.8 are refused unless an installer address names one, and then with a warning.
 

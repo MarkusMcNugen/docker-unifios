@@ -5,7 +5,7 @@ weight: 2
 
 `/unifios` is the container's one volume. Every path where UniFi OS keeps data is a link into a folder of its own here, made at the first start, so the data stays through restarts, recreates and changes of build. A folder is filled with the image's files only while it is empty; after that, what UniFi OS keeps there is left as it is.
 
-| In `/unifios` | Path in the container | Holds |
+| In `/unifios` | Path in the container | Contents |
 |---|---|---|
 | `data` | `/data` | UniFi OS's own data and databases, and the install's `uos_uuid` |
 | `persistent` | `/persistent` | what UniFi OS keeps in `/persistent` |
@@ -16,13 +16,13 @@ weight: 2
 | `cache/installers` | | the installers downloaded from Ubiquiti, one file per build, named `unifi-os-server-<version>-<platform>` |
 | `cache/unpack` | | the image from an installer while it is checked and unpacked; removed when the unpack ends |
 | `cache/debian` | | the tested Debian updates, one file per package, kept for the next unpack and checked at every use |
-| `last-run.json` | | the build that last ran on this data, which a later start compares with the build it is asked for ([How To Choose A Version](../../how-to/choose-a-version/#go-back-to-an-older-build)) |
+| `last-run.json` | | the build that last ran on this data, which a later start compares with the build it is set to install ([How To Choose A Version](../../how-to/choose-a-version/#go-back-to-an-older-build)) |
 | `uos-systemState.json` | | the latest system state UniFi OS reported to the UOS Server Manager, with the time it came |
 | `uos-runnableStateChanged.json` | | the latest change to an application's state UniFi OS reported to the UOS Server Manager, with the time it came |
 | `requested-build.json` | | the build an update asked for in UniFi OS's interface, which the next start installs when it is newer than the build `UOS_VERSION` chooses and keeps the adopted devices |
-| `reset-requested.json` | | a reset asked for in UniFi OS's interface, which the next start carries out |
+| `reset-requested.json` | | a reset asked for in UniFi OS's interface, which the next start completes |
 | `reset-<date>-<time>` | | everything a reset moved aside, but `cache`, `import` and earlier resets; nothing in it is deleted |
-| `adopted-devices.json` | | the models of the devices UniFi Network has adopted, as the UOS Server Manager last read them, which a start compares with the build it is asked for ([How To Choose A Version](../../how-to/choose-a-version/#keep-a-usg-supported)) |
+| `adopted-devices.json` | | the models of the devices UniFi Network has adopted, as the UOS Server Manager last read them, which a start compares with the build it is set to install ([How To Choose A Version](../../how-to/choose-a-version/#keep-a-usg-supported)) |
 | `import` | | A UniFi Network backup (`.unf`) to be restored, whose adopted devices each start reads and which UniFi OS's setup, signed in to a UI account, offers to restore; removed once setup has its copy or has finished without it ([How To Move From The Classic Controller](../../how-to/move-from-the-classic-controller/)). |
 
 The folders come from Ubiquiti's installer: `/data` and `/persistent`, which Ubiquiti's own launcher always keeps, and each path the installer's `mounts.json` lists, in a folder named after its key there. A build that lists another path gets another folder. `var_log_journal` is the image's own.

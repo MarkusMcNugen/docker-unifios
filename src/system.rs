@@ -118,7 +118,7 @@ fn remount_flags(options: &[String]) -> MountFlags {
             "nodiratime" => flags |= MountFlags::NODIRATIME,
             "ro" | "rw" => {}
             other => crate::log(&format!(
-                "the cgroup mount's option {other} is not carried into the remount"
+                "the cgroup mount's option {other} is left out of the remount"
             )),
         }
     }

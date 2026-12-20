@@ -43,15 +43,15 @@ On Unraid the remount succeeds with the template's options, which do not include
 
 ## The appdata folder's mode
 
-`/unifios is mode 0700, so UniFi OS's services, which run as users of their own, cannot reach their data in it; run chmod 711 or chmod 755 on the host folder mapped to it`: UniFi OS's databases and services run as users of their own, and each must pass through the appdata folder to reach its data. Give the host folder mapped to `/unifios` mode 711 or 755, such as `chmod 755 /mnt/user/appdata/unifios`, and start the container again. Nothing has changed at this point.
+`/unifios is mode 0700, so UniFi OS's services, which run as users of their own, cannot open their data in it; run chmod 711 or chmod 755 on the host folder mapped to it`: UniFi OS's databases and services run as users of their own, and each must pass through the appdata folder to open its data. Give the host folder mapped to `/unifios` mode 711 or 755, such as `chmod 755 /mnt/user/appdata/unifios`, and start the container again. Nothing has changed at this point.
 
 ## The firewall
 
-`<reason>; UNIFIOS_FIREWALL=false starts UniFi OS without the firewall`: the firewall could not be written. The container needs `--cap-add=NET_ADMIN`, and the host's kernel nftables, which most load on first use. `UNIFIOS_FIREWALL=false` starts UniFi OS without the firewall, every port the container publishes then reaching UniFi OS's services.
+`<reason>; UNIFIOS_FIREWALL=false starts UniFi OS without the firewall`: the firewall could not be written. The container needs `--cap-add=NET_ADMIN`, and the host's kernel nftables, which most load on first use. `UNIFIOS_FIREWALL=false` starts UniFi OS without the firewall, and every port the container publishes then goes straight to UniFi OS's services.
 
 ## The download
 
-`download attempt <n> of 4 failed: <reason>`, then `could not download <address>: <reason>`: the container could not fetch the installer from Ubiquiti's download server over HTTPS. Check that the container can resolve and reach `fw-download.ubnt.com` on tcp 443, then start it again; a download that stopped partway resumes where it stopped.
+`download attempt <n> of 4 failed: <reason>`, then `could not download <address>: <reason>`: the container could not fetch the installer from Ubiquiti's download server over HTTPS. Check that the container can resolve `fw-download.ubnt.com` and connect to it on tcp 443, then start it again; a download that stopped partway resumes where it stopped.
 
 `the download's SHA-256 is not <hash>` in every attempt: the file Ubiquiti serves no longer matches the hash the catalog recorded, and nothing from it is unpacked. Choose another build with `UOS_VERSION` until an image whose catalog records the new file is out.
 
@@ -59,6 +59,6 @@ On Unraid the remount succeeds with the template's options, which do not include
 
 `UniFi OS Server <version> last ran on this data and <version> is older, ...`: see [How To Choose A Version](../choose-a-version/#go-back-to-an-older-build).
 
-## The web interface does not answer
+## The web interface does not open
 
 A first start downloads and unpacks about 760 MB before UniFi OS starts, and UniFi OS then takes a few minutes of its own. The bootstrapper's last line is `starting UniFi OS Server <version> with <command>`; until it appears, the start is still at work. After it, check that the web port is published (`-p 11443:443` on Docker's bridge) and that the firewall line in the log lists tcp 443.

@@ -1,5 +1,5 @@
 //! Downloads installers from Ubiquiti over HTTPS and checks them. The trust
-//! roots are Mozilla's, compiled in, because the image carries no CA bundle.
+//! roots are Mozilla's, compiled in, because the image has no CA bundle.
 //! A download resumes where an earlier attempt stopped; the finished file is
 //! moved into place only once its size and SHA-256 match.
 
@@ -93,12 +93,12 @@ fn published_sha256(agent: &Agent, url: &str) -> Result<String> {
         .next()
         .map(str::to_ascii_lowercase)
         .filter(|h| catalog::is_sha256(h))
-        .ok_or_else(|| Error::new(format!("{address} holds no SHA-256: {text:?}")))?;
+        .ok_or_else(|| Error::new(format!("{address} has no SHA-256 in it: {text:?}")))?;
     log(&format!("checking the installer against {address}: {hash}"));
     Ok(hash)
 }
 
-/// Makes `dest` hold the build's installer, downloading it when it is
+/// Puts the build's installer at `dest`, downloading it when it is
 /// missing or does not match, and returns the SHA-256 it was checked against.
 pub fn installer(build: &Build, dest: &Path) -> Result<String> {
     let agent = agent();
@@ -212,8 +212,8 @@ fn download(agent: &Agent, build: &Build, partial: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Makes `dest` hold a Debian package of `size` bytes with SHA-256
-/// `sha256`: a file already there that matches is kept, otherwise each of
+/// Puts a Debian package of `size` bytes with SHA-256 `sha256` at
+/// `dest`: a file already there that matches is kept, otherwise each of
 /// `urls` is tried in turn until one gives a match. Every address must be
 /// https on deb.debian.org or snapshot.debian.org.
 pub fn debian_package(urls: &[String], size: u64, sha256: &str, dest: &Path) -> Result<()> {

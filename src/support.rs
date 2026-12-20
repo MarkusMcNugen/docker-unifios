@@ -2,7 +2,7 @@
 //! image's own state, the settings the start read and the journal of the
 //! image's two services, in a folder named unifios inside the one UniFi
 //! Core assembles the file in. Each file is named one by one: the image's
-//! state folder also holds a decrypted backup while a start or setup reads
+//! state folder also has a decrypted backup while a start or setup reads
 //! one, and that never goes in. UniFi Core runs as a user of its own and owns
 //! the folder it names, so the manager, running as root, writes through
 //! descriptors that follow no symbolic link and gives what it adds to that
@@ -130,7 +130,7 @@ fn write(
     }
 }
 
-/// Creates `name` in `dir` holding `bytes`, owned by `uid` and `gid`.
+/// Creates `name` in `dir` with `bytes` in it, owned by `uid` and `gid`.
 fn put(dir: &OwnedFd, name: &str, bytes: &[u8], uid: Uid, gid: Gid) -> Result<()> {
     let flags = OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC;
     let fd = rustix::fs::openat(dir, name, flags, Mode::from_raw_mode(0o644))

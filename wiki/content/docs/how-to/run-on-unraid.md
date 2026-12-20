@@ -19,7 +19,7 @@ Install **unifios** from Community Apps. Its template fills in the settings belo
 | Variable `UOS_SYSTEM_IP` | This server's address |
 | Variable `UOS_VERSION` | `latest` |
 
-Set `UOS_SYSTEM_IP` to this server's address. UniFi Network tells devices to inform there, and on the bridge they cannot reach the container's own address. Keep port 8080 at 8080 on the host, since devices are told to inform at port 8080. Unraid's own web interface takes 443, so UniFi OS's is published on 11443. Host udp 10001 goes to the container's udp 10002, the image's discovery relay, which passes each device's discovery broadcast on to both of UniFi OS's listeners on udp 10001 ([Ports](../../reference/ports/#on-each-kind-of-network)).
+Set `UOS_SYSTEM_IP` to this server's address. UniFi Network tells devices to inform there, and on the bridge they cannot connect to the container's own address. Keep port 8080 at 8080 on the host, since devices are told to inform at port 8080. Unraid's own web interface takes 443, so UniFi OS's is published on 11443. Host udp 10001 goes to the container's udp 10002, the image's discovery relay, which passes each device's discovery broadcast on to both of UniFi OS's listeners on udp 10001 ([Ports](../../reference/ports/#on-each-kind-of-network)).
 
 The first start downloads UniFi OS Server, about 760 MB, checks it and unpacks it, which takes a few minutes; the container's log says when it starts UniFi OS. Then open `https://<server>:11443/` and set UniFi OS up.
 
@@ -51,8 +51,8 @@ Unraid stops containers with its own Docker container stop timeout, 10 s unless 
 
 ## On br0
 
-On a custom network such as br0, the container has an address of its own on your LAN, and every port in [Ports](../../reference/ports/) answers there. Set **Network type** to br0, give the container a fixed IP address, and set `UOS_SYSTEM_IP` to that address.
+On a custom network such as br0, the container has an address of its own on your LAN, and every port in [Ports](../../reference/ports/) is open on that address. Set **Network type** to br0, give the container a fixed IP address, and set `UOS_SYSTEM_IP` to that address.
 
 ## Moving from the classic controller
 
-Before the first start, put a backup of the classic UniFi Network application, a `.unf` file, in `/mnt/user/appdata/unifios/import`. While the backup holds an adopted USG, or another gateway UniFi Network 11 no longer supports, the start installs a build that keeps it ([How To Choose A Version](../choose-a-version/#keep-a-usg-supported)). When you sign in to a UI account during setup, setup offers to restore the backup; with a local account, restore it after setup instead ([How To Move From The Classic Controller](../move-from-the-classic-controller/)).
+Before the first start, put a backup of the classic UniFi Network application, a `.unf` file, in `/mnt/user/appdata/unifios/import`. While the backup has an adopted USG, or another gateway UniFi Network 11 no longer supports, the start installs a build that keeps it ([How To Choose A Version](../choose-a-version/#keep-a-usg-supported)). When you sign in to a UI account during setup, setup offers to restore the backup; with a local account, restore it after setup instead ([How To Move From The Classic Controller](../move-from-the-classic-controller/)).

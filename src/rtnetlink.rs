@@ -47,7 +47,7 @@ const ETH_P_ALL: u16 = 0x0003;
 const FILTER_PRIORITY: u32 = 1;
 /// The size of struct tc_ct, whose third field is the action's verdict.
 const TC_CT: usize = 20;
-/// The kernel answers EAGAIN once for each tc module it has just loaded:
+/// The kernel replies EAGAIN once for each tc module it has just loaded:
 /// cls_matchall and act_ct.
 const MODULE_LOADS: u32 = 2;
 
@@ -202,15 +202,16 @@ fn open_socket() -> Result<OwnedFd> {
     .context(|| "open a routing netlink socket".to_string())
 }
 
-/// Sends `request` and returns the message that ends the kernel's answer to
-/// it: its error or acknowledgement, or its reply when none was asked for.
+/// Sends `request` and returns the message that ends the kernel's reply to
+/// it: its error or acknowledgement, or its reply when no acknowledgement was
+/// requested.
 fn exchange(socket: &OwnedFd, request: &[u8], seq: u32) -> Result<Message> {
     rustix::net::send(socket, request, SendFlags::empty())
         .context(|| "send a routing netlink request".to_string())?;
     let mut buf = vec![0u8; 1 << 16];
     loop {
         let (len, _) = rustix::net::recv(socket, &mut buf[..], RecvFlags::empty())
-            .context(|| "read the kernel's routing netlink answer".to_string())?;
+            .context(|| "read the kernel's routing netlink reply".to_string())?;
         if let Some(message) = parse(&buf[..len])?.into_iter().find(|m| m.seq == seq) {
             return Ok(message);
         }
@@ -222,7 +223,7 @@ fn exchange(socket: &OwnedFd, request: &[u8], seq: u32) -> Result<Message> {
 fn error_of(message: &Message) -> Result<Option<Errno>> {
     if message.kind != NLMSG_ERROR {
         return Err(Error::new(format!(
-            "the kernel answered with netlink message type {}",
+            "the kernel replied with netlink message type {}",
             message.kind
         )));
     }
@@ -238,7 +239,7 @@ fn error_of(message: &Message) -> Result<Option<Errno>> {
 fn link_of(message: &Message) -> Result<(i32, Option<String>)> {
     if message.kind != RTM_NEWLINK {
         return Err(Error::new(format!(
-            "the kernel answered with netlink message type {}",
+            "the kernel replied with netlink message type {}",
             message.kind
         )));
     }
@@ -474,7 +475,7 @@ mod tests {
     }
 
     #[test]
-    fn refuses_messages_that_claim_more_than_they_hold() {
+    fn refuses_messages_that_claim_more_than_they_have() {
         let mut bytes = Request::new(RTM_NEWLINK, 0, 1, &[0; IFINFOMSG])
             .finish()
             .unwrap();

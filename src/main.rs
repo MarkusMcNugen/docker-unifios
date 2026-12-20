@@ -38,7 +38,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use error::{Error, Result};
 
 /// Whether log lines and the banner are written in color, as the start
-/// decides from UNIFIOS_COLOR and NO_COLOR. The manager, the relay and
+/// sets from UNIFIOS_COLOR and NO_COLOR. The manager, the relay and
 /// record-devices write to the journal and stay plain.
 static COLORED: AtomicBool = AtomicBool::new(false);
 

@@ -2,10 +2,10 @@
 
 An installer is a program with a ZIP archive appended. Archive reads the
 archive's end record and central directory from the end of the file, and an
-entry's data when it is asked for, each through read_range(start, end), which
-returns the file's bytes from start to end, both included. An installer on a
-download server can so give up a small entry, such as its Debian package
-status, without being downloaded.
+entry's data when it is read, each through read_range(start, end), which
+returns the file's bytes from start to end, both included. So a small entry of
+an installer on a download server, such as its Debian package status, is read
+without downloading the installer.
 """
 
 import struct
@@ -14,7 +14,7 @@ import zlib
 END_RECORD = b"PK\x05\x06"
 CENTRAL = b"PK\x01\x02"
 LOCAL = b"PK\x03\x04"
-# The end record is 22 bytes and may carry a comment of up to 65535 bytes.
+# The end record is 22 bytes and may end with a comment of up to 65535 bytes.
 TAIL = 22 + 65535 + 1
 
 

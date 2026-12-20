@@ -51,8 +51,8 @@ jobs:
           retention-days: 7
 
   # The self-hosted runner on zen3 takes only this workflow's scheduled and
-  # manual runs; the repository holds every outside pull request's workflow
-  # until the owner approves it. Each step takes zen3 alone through
+  # manual runs; the repository keeps every outside pull request's workflow
+  # waiting until the owner approves it. Each step takes zen3 alone through
   # zen3_lease.py, which waits for any run already there and starts nothing
   # beside it.
   test:
@@ -88,7 +88,7 @@ jobs:
           path: ${{ runner.temp }}/reports
           retention-days: 30
 
-  # The release commit holds exactly the tree the test ran against: the push
+  # The release commit has exactly the tree the test ran against: the push
   # fails when the default branch has moved since, and nothing is published.
   publish:
     needs: [refresh, test]
@@ -189,7 +189,7 @@ jobs:
           TAG: ${{ needs.publish.outputs.tag }}
         run: |
           set -euo pipefail
-          # The token reaches curl on stdin and the session token in a file,
+          # The token goes to curl on stdin and the session token in a file,
           # so neither is on a command line.
           jq -n '{username: "markusmcnugen", password: env.DOCKERHUB_README_TOKEN}' |
             curl -fsS -H 'Content-Type: application/json' --data @- https://hub.docker.com/v2/users/login |

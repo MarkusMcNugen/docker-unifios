@@ -85,7 +85,7 @@ wait_log() {
     return 1
 }
 
-# wait_ping SECONDS: waits for UniFi OS to answer /api/ping with a 2xx.
+# wait_ping SECONDS: waits for UniFi OS to reply to /api/ping with a 2xx.
 wait_ping() {
     waited=0
     while [ "$waited" -lt "$1" ]; do
@@ -99,7 +99,7 @@ wait_ping() {
 
 # classic PATH [CURL ARGUMENT...]: calls the classic controller at PATH from
 # inside its container, keeping its session in the container's
-# /tmp/classic.jar; prints the answer's body.
+# /tmp/classic.jar; prints the reply's body.
 classic() {
     path=$1
     shift
@@ -107,7 +107,7 @@ classic() {
         -H 'Content-Type: application/json' "$@" "https://127.0.0.1:8443$path" 2>&1
 }
 
-# ok TEXT: whether a classic controller answer reports success.
+# ok TEXT: whether a classic controller reply reports success.
 ok() {
     printf '%s\n' "$1" | grep -q -E '"rc" *: *"ok"'
 }
@@ -180,10 +180,10 @@ if [ -n "$url" ]; then
 fi
 "$ENGINE" cp "$NAME-classic:/tmp/classic.unf" "$WORK/controller.unf" >/dev/null 2>&1
 if ok "$added" && [ "$fetched" = 200 ] && [ -s "$WORK/controller.unf" ]; then
-    result PASS "UniFi Network 7.2.92 on its own makes a backup holding a network and a USG" \
+    result PASS "UniFi Network 7.2.92 on its own makes a backup with a network and a USG" \
         "$url, $(wc -c <"$WORK/controller.unf") bytes"
 else
-    result FAIL "UniFi Network 7.2.92 on its own makes a backup holding a network and a USG" \
+    result FAIL "UniFi Network 7.2.92 on its own makes a backup with a network and a USG" \
         "network '$(printf '%s' "$added" | cut -c1-200)'; backup '$(printf '%s' "$backup" | cut -c1-200)'; HTTP '$fetched'"
 fi
 "$ENGINE" rm -f -v "$NAME-classic" >/dev/null 2>&1
@@ -208,14 +208,14 @@ until "$ENGINE" run -d --name "$NAME" --hostname unifios-test --network "$NET" "
     sleep 15
 done
 owner_password="Aa1-$(openssl rand -hex 16)"
-# login NAME PASSWORD: prints the answer to a sign-in, then its HTTP status.
+# login NAME PASSWORD: prints the reply to a sign-in, then its HTTP status.
 login() {
     "$ENGINE" exec "$NAME" curl -sk -m 60 -w ' HTTP %{http_code}' -H 'Content-Type: application/json' \
         --data "{\"username\":\"$1\",\"password\":\"$2\"}" https://127.0.0.1/api/auth/login 2>&1 | tr '\n' ' ' | cut -c1-200
 }
 # uos PATH [CURL ARGUMENT...]: calls UniFi OS at PATH from inside its
 # container, keeping its session in the container's /tmp/uos.jar and the
-# answer's headers in /tmp/uos.headers; prints the answer's body, then its
+# reply's headers in /tmp/uos.headers; prints the reply's body, then its
 # HTTP status on a line of its own.
 uos() {
     path=$1
@@ -256,7 +256,7 @@ print("" if v is None else v if isinstance(v, str) else json.dumps(v))' "$1" "$2
 }
 # uos_json PATH FILE [CURL ARGUMENT...]: posts the JSON in FILE to UniFi OS at
 # PATH as uos does, through a copy in the container removed straight after,
-# so nothing in FILE is on a command line; prints uos's answer.
+# so nothing in FILE is on a command line; prints uos's reply.
 uos_json() {
     path=$1
     json=$2
@@ -266,9 +266,9 @@ uos_json() {
     "$ENGINE" exec "$NAME" rm -f /tmp/body.json
 }
 # sign_in_ui: signs in the UI account in UI_ACCOUNT_FILE as setup's sign-in
-# does, sending the account's UniFi Verify push when it asks for a second
+# does, sending the account's UniFi Verify push when it requires a second
 # factor and waiting up to 600 s for it to be approved, and keeps the account
-# UniFi OS answers with in WORK/sso-user.json. Returns 1, after a FAIL, when
+# UniFi OS returns in WORK/sso-user.json. Returns 1, after a FAIL, when
 # the account is not signed in.
 sign_in_ui() {
     label="setup signs in the UI account"
@@ -276,7 +276,7 @@ sign_in_ui() {
     body "$answer" | private "$WORK/sign-in.json"
     if [ "$(status "$answer")" = 200 ]; then
         mv "$WORK/sign-in.json" "$WORK/sso-user.json"
-        result PASS "$label" "no second factor was asked for"
+        result PASS "$label" "no second factor was required"
         return 0
     fi
     code=$(value "$WORK/sign-in.json" code)
@@ -296,7 +296,7 @@ sign_in_ui() {
         2??) ;;
         *) result FAIL "$label" "the push was not sent: HTTP $(status "$sent")"; return 1 ;;
     esac
-    # The answer to the push may carry a new mfaCookie, which the polling uses.
+    # The reply to the push may have a new mfaCookie, which the polling uses.
     body "$sent" | private "$WORK/push-sent.json"
     python3 -I -c '
 import json, sys
@@ -325,7 +325,7 @@ print(json.dumps({"mfaCookie": cookie}))' "$WORK/sign-in.json" "$WORK/push-sent.
     result PASS "$label" "the push was approved after about $waited s"
 }
 # upload [CURL ARGUMENT...]: uploads the 7.2.92 backup to UniFi OS under the
-# name UniFi Network gives a download; prints uos's answer.
+# name UniFi Network gives a download; prints uos's reply.
 upload() {
     unf="network_backup_$(LC_ALL=C date -u +%m.%d.%Y_%I-%M-%p)_v7.2.92.unf"
     "$ENGINE" cp "$WORK/controller.unf" "$NAME:/tmp/$unf" >/dev/null 2>&1
@@ -396,7 +396,7 @@ restore_by_upload() {
     id=""
     if ! wait_log "starting UniFi OS Server $TO" 1800 || ! wait_ping 900; then
         result FAIL "setup signs in the UI account" \
-            "UniFi OS did not answer after $waited s; $("$ENGINE" logs "$NAME" 2>&1 | grep -E '^unifios:' | tail -n 3 | tr '\n' ' ')"
+            "UniFi OS did not reply after $waited s; $("$ENGINE" logs "$NAME" 2>&1 | grep -E '^unifios:' | tail -n 3 | tr '\n' ' ')"
         return 0
     fi
     sign_in_ui || return 0
@@ -476,8 +476,8 @@ fi
 if [ -z "$restored" ]; then
     echo "INFO no restore was sent, so no sign-in is tried"
 elif [ "$ROUTE" = settings ]; then
-    echo "INFO after the restore, the sign-in of the owner answers: $(login owner "$owner_password")"
-    echo "INFO after the restore, the sign-in of the backup's own admin answers: $(login tester "$classic_password")"
+    echo "INFO after the restore, the sign-in of the owner returns: $(login owner "$owner_password")"
+    echo "INFO after the restore, the sign-in of the backup's own admin returns: $(login tester "$classic_password")"
 else
     # Sign-in after a restore during setup is reported, not judged: setup's
     # new local owner, on the import route, and the backup's own admin are
@@ -491,8 +491,8 @@ else
         admin_answer=$(login tester "$classic_password")
         case "$owner_answer $admin_answer" in *"HTTP 200"*) break ;; esac
     done
-    echo "INFO after $waited s, the sign-in of setup's new owner answers: $owner_answer"
-    echo "INFO after $waited s, the sign-in of the backup's own admin answers: $admin_answer"
+    echo "INFO after $waited s, the sign-in of setup's new owner returns: $owner_answer"
+    echo "INFO after $waited s, the sign-in of the backup's own admin returns: $admin_answer"
 fi
 waited=0
 while [ "$waited" -lt 300 ] && ! record | grep -q '"UGW3"'; do

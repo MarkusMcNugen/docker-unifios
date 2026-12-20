@@ -39,14 +39,14 @@ pub const DROPPED: [(&str, &str); 4] = [
 /// What a start knows of the devices UniFi Network has adopted.
 #[derive(Debug, PartialEq)]
 pub enum Adopted {
-    /// UniFi Network holds no data, and no backup waits to be imported.
+    /// UniFi Network has no data, and no backup waits to be imported.
     Nothing,
     /// The models adopted, and where they were read.
     Known {
         models: BTreeSet<String>,
         from: String,
     },
-    /// UniFi Network holds data, but neither the record nor a backup could be
+    /// UniFi Network has data, but neither the record nor a backup could be
     /// read, for the reason given.
     Unknown { why: String },
 }
@@ -267,7 +267,7 @@ fn fill(input: &mut impl Read, buf: &mut [u8]) -> io::Result<usize> {
 }
 
 /// Decrypts the backup at `unf` into `zip`, made afresh and readable by its
-/// owner only, since it holds what the backup's encryption protects.
+/// owner only, since it contains what the backup's encryption protects.
 fn decrypt_backup(unf: &Path, zip: &Path) -> Result<()> {
     let key = UnboundCipherKey::new(&AES_128, BACKUP_KEY)
         .and_then(DecryptingKey::cbc)
@@ -309,7 +309,7 @@ fn decrypt_backup(unf: &Path, zip: &Path) -> Result<()> {
     }
 }
 
-/// What `read` finds in the archive a .unf backup holds. The backup is
+/// What `read` finds in the archive inside a .unf backup. The backup is
 /// decrypted into `scratch`, which is removed afterwards whether or not the
 /// read succeeds.
 fn read_archive<T>(unf: &Path, scratch: &Path, read: impl FnOnce(&Path) -> Result<T>) -> Result<T> {
@@ -353,7 +353,7 @@ fn version_in_archive(zip: &Path) -> Result<String> {
             .context(|| "read its version entry".to_string())?;
         Ok(text)
     })?
-    .ok_or_else(|| Error::new("it holds no version entry naming the UniFi Network that made it"))?;
+    .ok_or_else(|| Error::new("it has no version entry naming the UniFi Network that made it"))?;
     let written = text.trim();
     let version = match written.strip_prefix('v') {
         Some(rest) => rest,
@@ -376,7 +376,7 @@ fn version_in_archive(zip: &Path) -> Result<String> {
 
 fn adopted_in_archive(zip: &Path) -> Result<BTreeSet<String>> {
     unfzip::find(zip, "db.gz", |entry| adopted_in_dump(GzDecoder::new(entry)))?.ok_or_else(|| {
-        Error::new("it holds no db.gz, the database dump a UniFi Network backup carries")
+        Error::new("it has no db.gz, the database dump every UniFi Network backup contains")
     })
 }
 
@@ -674,7 +674,7 @@ pub fn import_file(named: Option<&str>, appdata: &Path) -> Result<Option<PathBuf
     if found.len() > 1 {
         let names: Vec<String> = found.iter().map(|p| p.display().to_string()).collect();
         return Err(Error::new(format!(
-            "{} holds {} backups ({}); keep only the one to import",
+            "{} has {} backups in it ({}); keep only the one to import",
             dir.display(),
             found.len(),
             names.join(", ")
@@ -695,7 +695,7 @@ fn list(models: &BTreeSet<String>) -> String {
 
 /// What the start knows of UniFi Network's adopted devices: those in the
 /// backup waiting to be imported, with those in the record, or else those in
-/// the newest automatic backup when Network holds data. Backups are decrypted
+/// the newest automatic backup when Network has data. Backups are decrypted
 /// into `scratch` and it is removed after each.
 pub fn adopted_at_start(
     appdata: &Path,

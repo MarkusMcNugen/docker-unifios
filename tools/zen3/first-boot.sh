@@ -13,41 +13,41 @@
 # connects to UniFi Core and keeps its state, that the discovery relay runs,
 # that UniFi OS's services have no task limit below the container's pids
 # limit, that systemd starts without a core limit warning and every running
-# service has a core limit of 0, that a support file UniFi OS builds holds the manager's folder of the
+# service has a core limit of 0, that a support file UniFi OS builds has the manager's folder of the
 # image's state and leaves no root-owned folder behind, the listening sockets, that from another container every listening tcp
 # port the firewall allows
-# answers and every other one is dropped, that UniFi OS sets up a local owner
+# is open and every other one is dropped, that UniFi OS sets up a local owner
 # through its own setup request, a restart asked for in UniFi OS that the
-# manager must carry out by ending the container and that must not unpack
+# manager must complete by ending the container and that must not unpack
 # again, a recreate with a hard core limit of 0, whose systemd must warn at
 # start, that must reuse the cached installer, keep the
-# machine ID and what the journal holds from before, and make a snakeoil key of its
+# machine ID and what the journal has from before, and make a snakeoil key of its
 # own, unlike the first start's, a marker naming another build
 # that must clean the root, a tampered cached installer and a tampered
 # cached Debian package that must be refused and fetched again, a recreate
 # with the older UOS_VERSION 6.0.21
 # that must be refused before anything changes, and one with
-# UNIFIOS_ALLOW_DOWNGRADE=true, with Debian's mirrors unreachable, that must
+# UNIFIOS_ALLOW_DOWNGRADE=true, with Debian's mirrors blocked, that must
 # install it on Ubiquiti's packages and keep the machine ID, then a recreate
 # with UNIFIOS_DEBIAN_UPDATES=none that must install no Debian update and,
-# with UNIFIOS_ALLOW_8443=true, must let tcp 8443 answer from another container,
+# with UNIFIOS_ALLOW_8443=true, must open tcp 8443 to another container,
 # and one with UNIFIOS_DEBIAN_UPDATES=latest that must install Debian's newest
 # fixes and still leave setuid bits only on sudo and D-Bus's helper, then a
 # forced kill, after which UniFi OS must start again on its data with the
 # owner signing in, with what the journal kept of the killed run reported,
-# then a reset asked for in UniFi OS, which the manager must record and carry out by
-# ending the container, and which the next start must carry out by moving
+# then a reset asked for in UniFi OS, which the manager must record before
+# ending the container, and which the next start must complete by moving
 # UniFi OS's data into appdata/reset-<stamp>/ so that UniFi OS starts
 # without the owner set up before. Then a
-# start in a helper's network namespace that holds an ipvlan interface, with
+# start in a helper's network namespace that has an ipvlan interface, with
 # UNIFIOS_COLOR=always, that must add tc's ct action to its ingress and write
 # the banner and its lines in color; two short starts with UNIFIOS_COLOR=auto
 # that must color their lines with a terminal and only then; and a start on
 # that interface with its ingress taken beforehand, which must write the
-# stateless reply rules, get answers from outside, and still open a new
+# stateless reply rules, get replies from outside, and still open a new
 # connection only on a published port. Last, two starts with UOS_VERSION=live:
-# with Ubiquiti's community site out of reach, which must warn in three lines
-# and install the catalog's newest, and with it in reach, which must name the
+# with Ubiquiti's community site blocked, which must warn in three lines
+# and install the catalog's newest, and with it open, which must name the
 # newest release Ubiquiti's posts list.
 # Prints PASS, FAIL and INFO lines; the containers, the test network, the
 # image and the work folder are removed on every exit path.
@@ -66,7 +66,7 @@
 # reports of the image and of the assembled UniFi OS system, committed once
 # systemd is up, testssl.sh's of tcp 443 and 8444, ZAP's baseline scan of the
 # web interface and BishopFox's check for the login bypass fixed in 5.0.8,
-# which must find it patched; judge.py then holds every finding against
+# which must find it patched; judge.py then checks every finding against
 # accepted.tsv. trivy's database is kept in WORK_BASE/unifios-trivy-cache.
 set -u
 TARBALL=${1:?usage: sh first-boot.sh SOURCE.tar.gz [UOS_VERSION]}
@@ -123,8 +123,8 @@ wait_log() {
     return 1
 }
 
-# wait_systemd SECONDS: waits for systemd to reach running or degraded,
-# leaving its last answer in $state and the seconds waited in $waited.
+# wait_systemd SECONDS: waits until systemd is running or degraded,
+# leaving its last state in $state and the seconds waited in $waited.
 wait_systemd() {
     state=""
     waited=0
@@ -142,7 +142,7 @@ machine_id() {
     "$ENGINE" exec "$NAME" cat /etc/machine-id 2>/dev/null
 }
 
-# marker_kept: whether the container's journal still holds the line this run
+# marker_kept: whether the container's journal still has the line this run
 # wrote at the first boot. Every start of a container shares the host kernel's
 # boot ID, so the journal's own boot list cannot count the starts.
 marker_kept() {
@@ -232,7 +232,7 @@ fi
 # writes nothing about the frontends it cannot use without a terminal.
 case $("$ENGINE" logs "$NAME" 2>&1) in
     *'debconf: unable to initialize frontend'*)
-        result FAIL "the unpack makes the snakeoil key without debconf frontend lines" "the log holds 'debconf: unable to initialize frontend'" ;;
+        result FAIL "the unpack makes the snakeoil key without debconf frontend lines" "the log has 'debconf: unable to initialize frontend'" ;;
     *'made this install its own snakeoil key'*)
         result PASS "the unpack makes the snakeoil key without debconf frontend lines" "no 'debconf:' line in the log" ;;
     *)
@@ -240,9 +240,9 @@ case $("$ENGINE" logs "$NAME" 2>&1) in
 esac
 
 if wait_systemd 900; then
-    result PASS "systemd reaches a final state" "$state after about $waited s"
+    result PASS "systemd settles in a final state" "$state after about $waited s"
 else
-    result FAIL "systemd reaches a final state" "'$state' after $waited s"
+    result FAIL "systemd settles in a final state" "'$state' after $waited s"
 fi
 echo "INFO failed units: $("$ENGINE" exec "$NAME" systemctl --failed --no-legend --plain 2>/dev/null | awk '{print $1}' | tr '\n' ' ')"
 # An awk program run inside the container; its $2 is awk's field.
@@ -256,13 +256,13 @@ fi
 masked=$("$ENGINE" exec "$NAME" systemctl is-enabled apt-daily.timer apt-daily-upgrade.timer 2>/dev/null | tr '\n' ' ')
 case $masked in
     "masked masked ") result PASS "Debian's daily apt timers are masked" "$masked" ;;
-    *) result FAIL "Debian's daily apt timers are masked" "${masked:-no answer}" ;;
+    *) result FAIL "Debian's daily apt timers are masked" "${masked:-no output}" ;;
 esac
 setid=$("$ENGINE" exec "$NAME" find / -xdev -type f -perm /6000 2>/dev/null | sort | tr '\n' ' ')
 case $setid in
     "/usr/bin/sudo /usr/lib/dbus-1.0/dbus-daemon-launch-helper ")
         result PASS "only sudo and D-Bus's helper keep setuid or setgid bits" "$setid" ;;
-    *) result FAIL "only sudo and D-Bus's helper keep setuid or setgid bits" "${setid:-no answer}" ;;
+    *) result FAIL "only sudo and D-Bus's helper keep setuid or setgid bits" "${setid:-no output}" ;;
 esac
 if "$ENGINE" exec "$NAME" runuser -u unifi -- sudo -n /usr/bin/test -d / >/dev/null 2>&1; then
     result PASS "UniFi Network's account still runs its sudo rules" "sudo -n /usr/bin/test as unifi"
@@ -315,10 +315,10 @@ while [ "$waited" -lt 600 ]; do
     sleep 15
     waited=$((waited + 15))
 done
-# Ubiquiti's own health check is curl --fail, which takes any 2xx answer.
+# Ubiquiti's own health check is curl --fail, which accepts any 2xx reply.
 case $ping in
-    2??) result PASS "UniFi OS answers /api/ping" "HTTP $ping after about $waited s more" ;;
-    *) result FAIL "UniFi OS answers /api/ping" "HTTP ${ping:-none}" ;;
+    2??) result PASS "UniFi OS replies to /api/ping" "HTTP $ping after about $waited s more" ;;
+    *) result FAIL "UniFi OS replies to /api/ping" "HTTP ${ping:-none}" ;;
 esac
 connected=0
 waited=0
@@ -361,15 +361,15 @@ reached="" dropped="" wrong=""
 for port in $listening; do
     case " $allowed_tcp " in
         *" $port "*)
-            if probe "$address" "$port"; then reached="$reached $port"; else wrong="$wrong $port:no-answer"; fi ;;
+            if probe "$address" "$port"; then reached="$reached $port"; else wrong="$wrong $port:no-reply"; fi ;;
         *)
-            if probe "$address" "$port"; then wrong="$wrong $port:answered"; else dropped="$dropped $port"; fi ;;
+            if probe "$address" "$port"; then wrong="$wrong $port:open"; else dropped="$dropped $port"; fi ;;
     esac
 done
 if [ -n "$reached" ] && [ -n "$dropped" ] && [ -z "$wrong" ]; then
-    result PASS "from another container, allowed ports answer and the rest are dropped" "answer:$reached; dropped:$dropped"
+    result PASS "from another container, allowed ports are open and the rest are dropped" "open:$reached; dropped:$dropped"
 else
-    result FAIL "from another container, allowed ports answer and the rest are dropped" "answer:${reached:- none}; dropped:${dropped:- none}; wrong:${wrong:- none}"
+    result FAIL "from another container, allowed ports are open and the rest are dropped" "open:${reached:- none}; dropped:${dropped:- none}; wrong:${wrong:- none}"
 fi
 if [ -n "${SECURITY_REPORTS:-}" ]; then
     mkdir -p "$SECURITY_REPORTS" "$WORK_BASE/unifios-trivy-cache"
@@ -446,7 +446,7 @@ fi
 # the container's hard limit is lower; --ulimit core=-1 lets the raise
 # succeed, and the image's DefaultLimitCORE=0 keeps every service at 0.
 case $("$ENGINE" logs "$NAME" 2>&1) in
-    *'Failed to set RLIMIT_CORE'*) result FAIL "systemd starts without a core limit warning" "the log holds 'Failed to set RLIMIT_CORE'" ;;
+    *'Failed to set RLIMIT_CORE'*) result FAIL "systemd starts without a core limit warning" "the log has 'Failed to set RLIMIT_CORE'" ;;
     *) result PASS "systemd starts without a core limit warning" "started with --ulimit core=-1" ;;
 esac
 core_default=$("$ENGINE" exec "$NAME" systemctl show -p DefaultLimitCORE --value 2>&1)
@@ -477,7 +477,7 @@ else
     result FAIL "UniFi OS's services write no core dumps" "DefaultLimitCORE=$core_default; $(printf '%s' "$core_services" | tr '\n' ' ')"
 fi
 
-# A support file built through setup's own request holds the manager's
+# A support file built through setup's own request has the manager's
 # folder: the image's state, the settings the start read and the services'
 # journal, and no backup. What the manager adds belongs to UniFi Core's user,
 # so no root-owned unifios folder stays in a support folder.
@@ -490,10 +490,10 @@ for name in installed.json portmap.json settings.json last-run.json journal.txt;
     printf '%s\n' "$support" | grep -q -E "(^|/)unifios/$name\$" || missing="$missing $name"
 done
 if [ "$fetched" = 200 ] && [ -z "$missing" ] && ! printf '%s\n' "$support" | grep -q -E '(^|/)unifios/.*\.(zip|unf)$'; then
-    result PASS "a support file holds the image's state, settings and journal" "$added"
+    result PASS "a support file has the image's state, settings and journal" "$added"
 else
-    result FAIL "a support file holds the image's state, settings and journal" \
-        "HTTP $fetched; missing:${missing:- none}; unifios/ holds: ${added:-nothing}; $("$ENGINE" exec "$NAME" journalctl -u unifios-manager --no-pager -q 2>&1 | grep -i support | tail -n 2 | tr '\n' ' ')"
+    result FAIL "a support file has the image's state, settings and journal" \
+        "HTTP $fetched; missing:${missing:- none}; unifios/ has: ${added:-nothing}; $("$ENGINE" exec "$NAME" journalctl -u unifios-manager --no-pager -q 2>&1 | grep -i support | tail -n 2 | tr '\n' ' ')"
 fi
 left=$("$ENGINE" exec "$NAME" find / \( -path /proc -o -path /sys \) -prune -o \
     -type d -name unifios -path '*support-*' -user root -print 2>/dev/null)
@@ -504,7 +504,7 @@ else
 fi
 
 # A local owner through UniFi OS's own setup request, signed in, then a
-# restart asked for in UniFi OS, which UniFi Core hands to the manager.
+# restart asked for in UniFi OS, which UniFi Core passes to the manager.
 owner_password="Aa1-$(openssl rand -hex 16)"
 setup=$("$ENGINE" exec "$NAME" curl -sk -m 300 -o /dev/null -w '%{http_code}' -H 'Content-Type: application/json' \
     --data "{\"name\":\"unifios-test\",\"username\":\"tester\",\"password\":\"$owner_password\",\"timezone\":\"UTC\",\"updateFirmware\":false}" \
@@ -547,9 +547,9 @@ if wait_log 'starting UniFi OS Server' 1800 && "$ENGINE" logs "$NAME" 2>&1 | gre
 else
     result FAIL "a recreated container reuses the cached installer" "$("$ENGINE" logs "$NAME" 2>&1 | grep -E '^unifios:' | tail -n 3 | tr '\n' ' ')"
 fi
-wait_systemd 900 || result FAIL "systemd reaches a final state after a recreate" "'$state' after $waited s"
+wait_systemd 900 || result FAIL "systemd settles in a final state after a recreate" "'$state' after $waited s"
 case $("$ENGINE" logs "$NAME" 2>&1) in
-    *'Failed to set RLIMIT_CORE'*) result PASS "under a hard core limit of 0, systemd warns at start" "the log holds 'Failed to set RLIMIT_CORE'" ;;
+    *'Failed to set RLIMIT_CORE'*) result PASS "under a hard core limit of 0, systemd warns at start" "the log has 'Failed to set RLIMIT_CORE'" ;;
     *) result FAIL "under a hard core limit of 0, systemd warns at start" "no 'Failed to set RLIMIT_CORE' line in the log" ;;
 esac
 if marker_kept; then
@@ -565,8 +565,8 @@ if [ -n "$first_id" ] && [ "$(machine_id)" = "$first_id" ]; then
 else
     result FAIL "a recreate keeps the machine ID" "'$(machine_id)' after '$first_id'"
 fi
-# Ubiquiti's image carries one snakeoil key for every install, so two unpacks
-# hold different keys only when each made its own.
+# Ubiquiti's image has one snakeoil key for every install, so two unpacks
+# have different keys only when each made its own.
 second_key=$(snakeoil_key)
 if [ "${first_renewed:-0}" -gt 0 ] && "$ENGINE" logs "$NAME" 2>&1 | grep -q 'made this install its own snakeoil key' \
     && [ -n "$first_key" ] && [ -n "$second_key" ] && [ "$first_key" != "$second_key" ]; then
@@ -638,13 +638,13 @@ else
     result FAIL "UNIFIOS_ALLOW_DOWNGRADE=true installs the older 6.0.21" "$("$ENGINE" logs "$NAME" 2>&1 | grep -E '^unifios:' | tail -n 3 | tr '\n' ' ')"
 fi
 if "$ENGINE" logs "$NAME" 2>&1 | grep -q 'warning: none of the [0-9]* tested Debian updates is installed'; then
-    result PASS "unreachable Debian mirrors leave Ubiquiti's packages and UniFi OS starts" \
+    result PASS "blocked Debian mirrors leave Ubiquiti's packages and UniFi OS starts" \
         "$("$ENGINE" logs "$NAME" 2>&1 | grep -oE 'none of the [0-9]+ tested Debian updates is installed, because [0-9]+ could not be had' | tail -n 1)"
 else
-    result FAIL "unreachable Debian mirrors leave Ubiquiti's packages and UniFi OS starts" \
+    result FAIL "blocked Debian mirrors leave Ubiquiti's packages and UniFi OS starts" \
         "$("$ENGINE" logs "$NAME" 2>&1 | grep -E 'Debian updates' | tail -n 1)"
 fi
-wait_systemd 900 || result FAIL "systemd reaches a final state after the version change" "'$state' after $waited s"
+wait_systemd 900 || result FAIL "systemd settles in a final state after the version change" "'$state' after $waited s"
 if [ -n "$first_id" ] && [ "$(machine_id)" = "$first_id" ]; then
     result PASS "a version change keeps the machine ID" "$first_id"
 else
@@ -654,7 +654,7 @@ fi
 # Ubiquiti's clean-corrupted.conf removes the file journald sets aside. An
 # upgrade keeps it, which migrate.sh checks, so this is reported, not judged.
 if marker_kept; then
-    echo "INFO the journal after the downgrade still holds the first boot's marker line"
+    echo "INFO the journal after the downgrade still has the first boot's marker line"
 else
     echo "INFO the journal after the downgrade starts afresh: $("$ENGINE" exec "$NAME" journalctl --no-pager -q -o short-iso 2>/dev/null | head -n 1)"
 fi
@@ -671,7 +671,7 @@ else
     result FAIL "UNIFIOS_DEBIAN_UPDATES=none starts UniFi OS on Ubiquiti's packages" \
         "$("$ENGINE" logs "$NAME" 2>&1 | grep -E 'Debian|^unifios: error' | tail -n 2 | tr '\n' ' ')"
 fi
-wait_systemd 900 || result FAIL "systemd reaches a final state with UNIFIOS_DEBIAN_UPDATES=none" "'$state' after $waited s"
+wait_systemd 900 || result FAIL "systemd settles in a final state with UNIFIOS_DEBIAN_UPDATES=none" "'$state' after $waited s"
 # This start sets UNIFIOS_ALLOW_8443=true; the first boot's check covers 8443
 # dropped by default.
 address=$("$ENGINE" inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$NAME")
@@ -681,7 +681,7 @@ while [ "$waited" -lt 600 ] && ! "$ENGINE" exec "$NAME" ss -H -ltn 2>/dev/null |
     waited=$((waited + 15))
 done
 if "$ENGINE" logs "$NAME" 2>&1 | grep -q -E 'firewall: inbound tcp .*\b8443\b.* and udp' && probe "$address" 8443; then
-    result PASS "UNIFIOS_ALLOW_8443=true opens tcp 8443" "it answers from another container"
+    result PASS "UNIFIOS_ALLOW_8443=true opens tcp 8443" "it is open to another container"
 else
     result FAIL "UNIFIOS_ALLOW_8443=true opens tcp 8443" \
         "$("$ENGINE" logs "$NAME" 2>&1 | grep -E 'firewall' | tail -n 1); listening after $waited s: $("$ENGINE" exec "$NAME" ss -H -ltn 2>/dev/null | grep -c ':8443 ')"
@@ -699,12 +699,12 @@ else
     result FAIL "UNIFIOS_DEBIAN_UPDATES=latest installs Debian's newest fixes" \
         "$("$ENGINE" logs "$NAME" 2>&1 | grep -E 'Debian|^unifios: error' | tail -n 2 | tr '\n' ' ')"
 fi
-wait_systemd 900 || result FAIL "systemd reaches a final state with UNIFIOS_DEBIAN_UPDATES=latest" "'$state' after $waited s"
+wait_systemd 900 || result FAIL "systemd settles in a final state with UNIFIOS_DEBIAN_UPDATES=latest" "'$state' after $waited s"
 setid=$("$ENGINE" exec "$NAME" find / -xdev -type f -perm /6000 2>/dev/null | sort | tr '\n' ' ')
 case $setid in
     "/usr/bin/sudo /usr/lib/dbus-1.0/dbus-daemon-launch-helper ")
         result PASS "after Debian's newest fixes, only sudo and D-Bus's helper keep setuid or setgid bits" "$setid" ;;
-    *) result FAIL "after Debian's newest fixes, only sudo and D-Bus's helper keep setuid or setgid bits" "${setid:-no answer}" ;;
+    *) result FAIL "after Debian's newest fixes, only sudo and D-Bus's helper keep setuid or setgid bits" "${setid:-no output}" ;;
 esac
 
 # A forced kill, as when a stop runs past its timeout: systemd and UniFi OS
@@ -733,9 +733,9 @@ case "$killed $ping $signed_in" in
     *) result FAIL "after a forced kill, UniFi OS starts again on its data and the owner signs in" \
         "running after the kill: $killed; systemd '$state'; ping HTTP ${ping:-none}; sign-in HTTP $signed_in" ;;
 esac
-echo "INFO the journal after the forced kill holds $("$ENGINE" exec "$NAME" journalctl -t unifios-test --no-pager -q 2>/dev/null | grep -c "forced kill marker $$") of the 1 line written before it, and $("$ENGINE" exec "$NAME" sh -c 'ls /var/log/journal/*/ 2>/dev/null' | grep -c '~$') journal files set aside"
+echo "INFO the journal after the forced kill has $("$ENGINE" exec "$NAME" journalctl -t unifios-test --no-pager -q 2>/dev/null | grep -c "forced kill marker $$") of the 1 line written before it, and $("$ENGINE" exec "$NAME" sh -c 'ls /var/log/journal/*/ 2>/dev/null' | grep -c '~$') journal files set aside"
 
-# A reset asked for in UniFi OS: UniFi Core hands it to the manager, which
+# A reset asked for in UniFi OS: UniFi Core passes it to the manager, which
 # records it and ends the container; the next start moves UniFi OS's data
 # into appdata/reset-<stamp>/, and UniFi OS starts without the owner set up
 # before.
@@ -758,11 +758,11 @@ else
         "HTTP $asked, signed in: ${csrf:+yes}; $("$ENGINE" exec "$NAME" journalctl -u unifios-manager --no-pager -q 2>&1 | tail -n 2 | tr '\n' ' ')"
 fi
 "$ENGINE" start "$NAME" >/dev/null 2>&1
-if wait_log 'reset as UniFi OS asked: moved [1-9][0-9]* folders and files to /unifios/reset-' 600 \
+if wait_log 'reset as requested in UniFi OS: moved [1-9][0-9]* folders and files to /unifios/reset-' 600 \
     && ! as_owner test -e "$WORK/appdata/reset-requested.json"; then
     moved=$(as_owner find "$WORK/appdata" -mindepth 2 -maxdepth 2 -path "$WORK/appdata/reset-*" 2>/dev/null | wc -l)
     result PASS "the next start moves UniFi OS's data aside into appdata/reset-<stamp>" \
-        "$("$ENGINE" logs "$NAME" 2>&1 | grep 'reset as UniFi OS asked' | tail -n 1); $moved entries kept there"
+        "$("$ENGINE" logs "$NAME" 2>&1 | grep 'reset as requested in UniFi OS' | tail -n 1); $moved entries kept there"
 else
     result FAIL "the next start moves UniFi OS's data aside into appdata/reset-<stamp>" \
         "$("$ENGINE" logs "$NAME" 2>&1 | grep -E '^unifios:' | tail -n 3 | tr '\n' ' ')"
@@ -778,7 +778,7 @@ old_owner=$("$ENGINE" exec "$NAME" curl -sk -m 60 -o /dev/null -w '%{http_code}'
     --data "{\"username\":\"tester\",\"password\":\"$owner_password\"}" https://127.0.0.1/api/auth/login 2>&1)
 case "$ping $old_owner" in
     2??\ 4??) result PASS "UniFi OS starts fresh after the reset" "ping HTTP $ping; the owner set up before is refused with HTTP $old_owner" ;;
-    *) result FAIL "UniFi OS starts fresh after the reset" "ping HTTP ${ping:-none} after $waited s; the owner set up before answers HTTP $old_owner" ;;
+    *) result FAIL "UniFi OS starts fresh after the reset" "ping HTTP ${ping:-none} after $waited s; the owner set up before gets HTTP $old_owner" ;;
 esac
 
 # The firewall on an ipvlan interface. A helper container on the test network
@@ -832,7 +832,7 @@ start_on_ipvlan() {
 remove_container
 COLOR=always
 if start_on_ipvlan && wait_log 'starting UniFi OS Server' 1800 \
-    && "$ENGINE" logs "$NAME" 2>&1 | grep -q 'ipv0 (ipvlan) can carry .* so tc.s ct action tracks them again' \
+    && "$ENGINE" logs "$NAME" 2>&1 | grep -q 'ipv0 (ipvlan) can already be tracked .* so tc.s ct action tracks them again' \
     && "$ENGINE" exec "$NAME-ipvlan" tc filter show dev ipv0 ingress 2>/dev/null | grep -q 'ct zone 0 pipe'; then
     result PASS "on an ipvlan interface, the start adds tc's ct action to its ingress" \
         "$("$ENGINE" exec "$NAME-ipvlan" tc filter show dev ipv0 ingress 2>/dev/null | grep -E 'matchall|action order' | tr '\n' ' ')"
@@ -875,18 +875,18 @@ fi
 remove_container
 COLOR=""
 if start_on_ipvlan occupy && wait_log 'starting UniFi OS Server' 1800 \
-    && "$ENGINE" logs "$NAME" 2>&1 | grep -q 'ipv0 (ipvlan) can carry .* could not be added (ipv0: .*), so replies pass by rule'; then
+    && "$ENGINE" logs "$NAME" 2>&1 | grep -q 'ipv0 (ipvlan) can already be tracked .* could not be added (ipv0: .*), so replies pass by rule'; then
     result PASS "where tc's ct action cannot be added, the start writes the stateless reply rules" \
         "$("$ENGINE" logs "$NAME" 2>&1 | grep -oE 'replies pass by rule: .*' | tail -n 1)"
 else
     result FAIL "where tc's ct action cannot be added, the start writes the stateless reply rules" \
         "$("$ENGINE" logs "$NAME-ipvlan" 2>&1 | tail -n 1); $("$ENGINE" logs "$NAME" 2>&1 | grep -E 'firewall|^unifios: error' | tail -n 2 | tr '\n' ' ')"
 fi
-wait_systemd 900 || result FAIL "systemd reaches a final state with the stateless reply rules" "'$state' after $waited s"
+wait_systemd 900 || result FAIL "systemd settles in a final state with the stateless reply rules" "'$state' after $waited s"
 reply=$("$ENGINE" exec "$NAME" curl -s -m 30 -o /dev/null -w '%{http_code}' https://fw-download.ubnt.com/ 2>/dev/null)
 case $reply in
-    [1-5][0-9][0-9]) result PASS "with the stateless reply rules, UniFi OS gets answers from outside" "HTTP $reply from fw-download.ubnt.com" ;;
-    *) result FAIL "with the stateless reply rules, UniFi OS gets answers from outside" "curl answered '${reply:-nothing}'" ;;
+    [1-5][0-9][0-9]) result PASS "with the stateless reply rules, UniFi OS gets replies from outside" "HTTP $reply from fw-download.ubnt.com" ;;
+    *) result FAIL "with the stateless reply rules, UniFi OS gets replies from outside" "curl returned '${reply:-nothing}'" ;;
 esac
 waited=0
 while [ "$waited" -lt 600 ]; do
@@ -903,18 +903,18 @@ for port in $("$ENGINE" exec "$NAME" ss -H -ltn 2>/dev/null | awk '{print $4}' \
 done
 address=$("$ENGINE" inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$NAME-ipvlan")
 if [ -n "$closed" ] && probe "$address" 443 && ! probe "$address" "$closed"; then
-    result PASS "with the stateless reply rules, a new connection still opens only on a published port" "443 answers; $closed dropped"
+    result PASS "with the stateless reply rules, a new connection still opens only on a published port" "443 is open; $closed dropped"
 else
     result FAIL "with the stateless reply rules, a new connection still opens only on a published port" \
-        "unpublished port '${closed:-none found}'; 443 $(probe "$address" 443 && echo answers || echo silent)"
+        "unpublished port '${closed:-none found}'; 443 $(probe "$address" 443 && echo open || echo silent)"
 fi
 "$ENGINE" rm -f "$NAME" >/dev/null 2>&1
 "$ENGINE" rm -f "$NAME-ipvlan" >/dev/null 2>&1
 "$ENGINE" rm -f "$NAME-keeper" >/dev/null 2>&1
 
-# UOS_VERSION=live. With Ubiquiti's community site out of reach the start
-# says so in three warning lines and installs the catalog's newest; with the
-# site in reach it names the newest release Ubiquiti's posts list.
+# UOS_VERSION=live. With Ubiquiti's community site blocked, the start logs
+# three warnings and installs the catalog's newest; with the site open, it
+# names the newest release Ubiquiti's posts list.
 VERSION=live
 BLOCK_COMMUNITY=true
 start || { result FAIL "container starts with UOS_VERSION=live" "$ENGINE run failed"; exit 1; }
@@ -923,15 +923,15 @@ if wait_log 'starting UniFi OS Server' 1800; then
     warned=$("$ENGINE" logs "$NAME" 2>&1 | grep -c -E "^unifios: warning: (UOS_VERSION is live, but Ubiquiti's release posts could not be read|installing UniFi OS Server .*, the newest this image's catalog lists|the next start looks the release posts up again)")
 fi
 if [ "$warned" -eq 3 ]; then
-    result PASS "with Ubiquiti's release posts out of reach, UOS_VERSION=live warns and installs the catalog's newest" \
+    result PASS "with Ubiquiti's release posts blocked, UOS_VERSION=live warns and installs the catalog's newest" \
         "$("$ENGINE" logs "$NAME" 2>&1 | grep -E '^unifios: (warning: installing|starting UniFi OS Server)' | tr '\n' ' ' | cut -c1-300)"
 else
-    result FAIL "with Ubiquiti's release posts out of reach, UOS_VERSION=live warns and installs the catalog's newest" \
+    result FAIL "with Ubiquiti's release posts blocked, UOS_VERSION=live warns and installs the catalog's newest" \
         "$warned of 3 warning lines; $("$ENGINE" logs "$NAME" 2>&1 | grep -E '^unifios:' | tail -n 3 | tr '\n' ' ')"
 fi
 remove_container
 BLOCK_COMMUNITY=""
-start || { result FAIL "container starts with UOS_VERSION=live and the site in reach" "$ENGINE run failed"; exit 1; }
+start || { result FAIL "container starts with UOS_VERSION=live and the site open" "$ENGINE run failed"; exit 1; }
 if wait_log 'starting UniFi OS Server' 1800 \
     && "$ENGINE" logs "$NAME" 2>&1 | grep -q "^unifios: UOS_VERSION is live: Ubiquiti's release posts name UniFi OS Server"; then
     result PASS "UOS_VERSION=live reads Ubiquiti's release posts at the start" \

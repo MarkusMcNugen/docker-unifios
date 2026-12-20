@@ -3,7 +3,7 @@ title: Versions And The Catalog
 weight: 5
 ---
 
-The builds the image may install are listed in its catalog, [catalog/uos.json](https://github.com/MarkusMcNugen/docker-unifios/blob/main/catalog/uos.json), which is compiled into the bootstrapper. A newer image carries a newer catalog. Which build each `UOS_VERSION` installs is in [How To Choose A Version](../../how-to/choose-a-version/).
+The builds the image may install are listed in its catalog, [catalog/uos.json](https://github.com/MarkusMcNugen/docker-unifios/blob/main/catalog/uos.json), which is compiled into the bootstrapper. A newer image has a newer catalog. Which build each `UOS_VERSION` installs is in [How To Choose A Version](../../how-to/choose-a-version/).
 
 ## Where builds come from
 
@@ -15,11 +15,11 @@ python3 scripts/uos-releases.py catalog/uos.json
 
 ## The floor
 
-The catalog's `floor` holds the oldest version offered and the advisory that sets it. Builds below it are left out of the catalog, and an exact `UOS_VERSION` below it is refused. The floor is 5.0.8, the first build fixed against CVE-2026-34908, CVE-2026-34909 and CVE-2026-34910 in Ubiquiti's Security Advisory Bulletin 064. When a later bulletin names a newer fixed build, the floor moves up to it.
+The catalog's `floor` names the oldest version offered and the advisory that sets it. Builds below it are left out of the catalog, and an exact `UOS_VERSION` below it is refused. The floor is 5.0.8, the first build fixed against CVE-2026-34908, CVE-2026-34909 and CVE-2026-34910 in Ubiquiti's Security Advisory Bulletin 064. When a later bulletin names a newer fixed build, the floor moves up to it.
 
 ## An entry
 
-| Field | Holds |
+| Field | Contents |
 |---|---|
 | `version` | the build, such as `6.0.24` |
 | `channel` | `official` or `release-candidate` |
@@ -27,4 +27,4 @@ The catalog's `floor` holds the oldest version offered and the advisory that set
 | `url` | the installer's address on Ubiquiti's download server |
 | `size` | the installer's size in bytes, as the download server reports it |
 | `sha256` | the SHA-256 Ubiquiti publishes beside the installer, at its address followed by `.sha256sum` |
-| `network` | the UniFi Network version the build bundles, read from the Debian package list inside the installer. 5.x installers carry no such list, and their entries have no `network` |
+| `network` | the UniFi Network version the build bundles, read from the Debian package list inside the installer. 5.x installers have no such list, and their entries have no `network` |

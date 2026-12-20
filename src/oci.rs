@@ -186,7 +186,7 @@ pub fn extract(reader: impl Read, work: &Path) -> Result<Image> {
         } else if let Some(hex) = name.strip_prefix("blobs/sha256/") {
             if !is_hex64(hex) {
                 return Err(Error::new(format!(
-                    "the image archive holds a blob named {name}"
+                    "the image archive has a blob named {name}"
                 )));
             }
             let dest = work.join(hex);

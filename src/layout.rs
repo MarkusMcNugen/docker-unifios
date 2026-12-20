@@ -124,7 +124,7 @@ pub fn prepare(
             Ok(meta) if meta.is_dir() => {
                 if !is_empty(path)? {
                     return Err(Error::new(format!(
-                        "{} already holds files and is neither a volume nor linked to {}",
+                        "{} already has files in it and is neither a volume nor linked to {}",
                         path.display(),
                         store.display()
                     )));

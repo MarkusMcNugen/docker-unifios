@@ -20,7 +20,7 @@ use crate::manager::{now_ms, write_json};
 /// legacy-net-migration from.
 pub const STAGE: &str = "/data/unifi-core/uploads/extracted-backup-legacy-net-migration";
 /// UniFi Core's account of the console. Until setup is done it names the
-/// firmware version and model to anyone who asks.
+/// firmware version and model in reply to any request.
 const SYSTEM_URL: &str = "http://127.0.0.1:11081/api/system";
 
 /// UNIFIOS_IMPORT_FILE, unset when empty.
@@ -44,7 +44,7 @@ struct Console {
     shortname: String,
 }
 
-/// The console UniFi Core describes in its answer to SYSTEM_URL.
+/// The console UniFi Core describes in its reply to SYSTEM_URL.
 fn console_of(system: &Value) -> Result<Console> {
     let field = |name: &str| {
         system
@@ -62,7 +62,7 @@ fn console_of(system: &Value) -> Result<Console> {
 fn console() -> Result<Console> {
     let mut answer = ureq::get(SYSTEM_URL)
         .call()
-        .context(|| format!("ask {SYSTEM_URL}"))?;
+        .context(|| format!("fetch {SYSTEM_URL}"))?;
     let text = answer
         .body_mut()
         .read_to_string()
@@ -112,7 +112,7 @@ fn put(
     Ok(network)
 }
 
-/// Removes `backup` once UniFi OS holds its copy, unless UNIFIOS_IMPORT_FILE
+/// Removes `backup` once UniFi OS has its own copy, unless UNIFIOS_IMPORT_FILE
 /// names it.
 fn hand_over(backup: &Path, named: bool) -> Result<()> {
     if named {
@@ -124,13 +124,13 @@ fn hand_over(backup: &Path, named: bool) -> Result<()> {
     }
     fs::remove_file(backup).context(|| format!("remove {}", backup.display()))?;
     log(&format!(
-        "manager: {} is removed, since UniFi OS holds its copy",
+        "manager: {} is removed, since UniFi OS has its own copy",
         backup.display()
     ));
     Ok(())
 }
 
-/// Answers setup's request for the classic controller's backup: puts the
+/// Replies to setup's request for the classic controller's backup: puts the
 /// backup waiting to be imported where setup restores it from, then removes
 /// it from appdata/import.
 pub fn backup_for_setup(appdata: &Path) -> Result<()> {
@@ -148,7 +148,7 @@ pub fn backup_for_setup(appdata: &Path) -> Result<()> {
         &Path::new(crate::boot::STATE_DIR).join("legacy-import.zip"),
     )?;
     log(&format!(
-        "manager: setup's legacy import holds the UniFi Network {network} backup {}",
+        "manager: setup's legacy import has the UniFi Network {network} backup {}",
         backup.display()
     ));
     hand_over(&backup, given.is_some())
@@ -226,7 +226,7 @@ mod tests {
     }
 
     #[test]
-    fn reads_the_console_from_unifi_cores_answer() {
+    fn reads_the_console_from_unifi_cores_reply() {
         let system = json!({"hardware": {"firmwareVersion": "6.0.24", "shortname": "UOSSERVER"}});
         let console = console_of(&system).unwrap();
         assert_eq!(console.firmware, "6.0.24");

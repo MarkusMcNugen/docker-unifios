@@ -132,7 +132,7 @@ pub fn check_address(url: &str) -> Result<()> {
     }
 }
 
-/// The build the settings ask for. `version` is UOS_VERSION: `latest`,
+/// The build the settings name. `version` is UOS_VERSION: `latest`,
 /// `live`, `stable` or an exact version, and only an exact one also gives
 /// the version of the installer at `url`. `live` chooses here as `latest`
 /// does; the start looks Ubiquiti's release posts up beside it. `url`,
@@ -192,7 +192,7 @@ pub fn choose(
     choose_in(&catalog()?, platform, version, exact)
 }
 
-/// The build `version` asks for among `catalog`'s builds for `platform`, at
+/// The build `version` names among `catalog`'s builds for `platform`, at
 /// or above the floor. `exact` is `version` when it is an exact version.
 fn choose_in(
     catalog: &Catalog,

@@ -1,7 +1,7 @@
 {
   "floor": {
     "version": "5.0.8",
-    "reason": "Builds before 5.0.8 carry CVE-2026-34908, CVE-2026-34909 and CVE-2026-34910 (Security Advisory Bulletin 064): an actively exploited login bypass to remote command execution."
+    "reason": "Builds before 5.0.8 are vulnerable to CVE-2026-34908, CVE-2026-34909 and CVE-2026-34910 (Security Advisory Bulletin 064): an actively exploited login bypass to remote command execution."
   },
   "builds": [
     {

@@ -1,8 +1,8 @@
-//! Device discovery on Docker's bridge network. Docker hands each datagram
+//! Device discovery on Docker's bridge network. Docker passes each datagram
 //! of a published udp port to one socket, while UniFi OS listens for device
 //! discovery with two on udp 10001, UniFi Core's and uos-discovery-client's.
 //! Published on udp 10002 instead, this relay sends each datagram on to the
-//! loopback broadcast address on port 10001, which reaches both. On a
+//! loopback broadcast address on port 10001, which both receive. On a
 //! network where the container has its own LAN address, discovery arrives
 //! on 10001 directly and the relay receives nothing.
 

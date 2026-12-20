@@ -7,12 +7,12 @@ What the image checks, what runs with which privileges, and what it leaves to Un
 
 ## The image
 
-The image is `FROM scratch` with two empty folders and the bootstrapper in it, a statically linked Rust program. It carries no shell, no package manager and none of Ubiquiti's files. Its HTTPS client, rustls, trusts Mozilla's root certificates, compiled into the program.
+The image is `FROM scratch` with two empty folders and the bootstrapper in it, a statically linked Rust program. It has no shell, no package manager and none of Ubiquiti's files. Its HTTPS client, rustls, trusts Mozilla's root certificates, compiled into the program.
 
 ## What is checked before UniFi OS runs
 
 - Installers come over HTTPS only, from Ubiquiti's download servers only: `fw-download.ubnt.com`, `fw-download.ui.com` and `dl.ui.com`. An address on any other host, or with a port or credentials in it, is refused.
-- The installer's size and SHA-256 must match the catalog's. The catalog's hashes are fixed in the image, so a file changed on Ubiquiti's server after the catalog was made is refused. An address the catalog does not list is checked against the hash Ubiquiti serves beside it, which proves the download is the file the server holds.
+- The installer's size and SHA-256 must match the catalog's. The catalog's hashes are fixed in the image, so a file changed on Ubiquiti's server after the catalog was made is refused. An address the catalog does not list is checked against the hash Ubiquiti serves beside it, which proves the download is the file on the server.
 - A download that does not match is discarded, and so is a cached installer that no longer matches.
 - Every ZIP entry's CRC and every image layer's SHA-256 digest are checked before the layers are written to the root.
 - The tested Debian security updates come over HTTPS only, from `deb.debian.org` or `snapshot.debian.org`, and each must match the size and SHA-256 fixed in the image; a cached package that no longer matches is fetched again. They are installed all or none: when one cannot be had, none is installed and UniFi OS starts on Ubiquiti's packages.
@@ -29,11 +29,11 @@ The image is `FROM scratch` with two empty folders and the bootstrapper in it, a
 
 The table is written before UniFi OS starts, in the container's own network namespace, so a service UniFi OS listens with is closed from outside unless the installer publishes its port. [Ports](../../reference/ports/) lists what is open, and the rules in order. In a namespace that shows the host's network devices or other programs' sockets, no rules are written, so the host's own firewall is never touched. Host networking itself is refused at start, since UniFi OS needs a virtual network interface named eth0.
 
-On an ipvlan or macvlan network over a Linux bridge whose host runs bridge netfilter, such as Unraid's br0, packets reach the container still carrying the host's connection tracking, and Linux leaves it in place, so the container's own tracking never sees them. For each ipvlan or macvlan interface, the start adds tc's ct action to the interface's ingress, which tracks those packets again inside the container. A kernel without that action, such as Unraid's 6.18.60, gets two rules instead, which let replies in by their shape: tcp packets that are not a bare SYN, and udp to the container's ephemeral ports. A new connection still opens only on the ports [Ports](../../reference/ports/) lists.
+On an ipvlan or macvlan network over a Linux bridge whose host runs bridge netfilter, such as Unraid's br0, packets arrive in the container already tracked by the host's connection tracking, and Linux leaves that tracking in place, so the container's own tracking never sees them. For each ipvlan or macvlan interface, the start adds tc's ct action to the interface's ingress, which tracks those packets again inside the container. A kernel without that action, such as Unraid's 6.18.60, gets two rules instead, which let replies in by their shape: tcp packets that are not a bare SYN, and udp to the container's ephemeral ports. A new connection still opens only on the ports [Ports](../../reference/ports/) lists.
 
 ## Identity
 
-Ubiquiti's image carries one fixed machine ID, the same for every install of a build. Each install here gets its own, made from its UUID, so no two installs share one. The image also carries one snakeoil key and certificate, Debian's default pair; each unpack makes the install a pair of its own.
+Ubiquiti's image has one fixed machine ID, the same for every install of a build. Each install here gets its own, made from its UUID, so no two installs share one. The image also has one snakeoil key and certificate, Debian's default pair; each unpack makes the install a pair of its own.
 
 ## Downgrades
 

@@ -11,8 +11,8 @@
 #
 # usage: sh cgroup-modes.sh [private|host|both] [image]
 # Prints one PASS or FAIL line per check, INFO lines for context, and exits 1
-# when any check failed. A container that has not reached a final systemd
-# state 300 s after starting is reported as a FAIL.
+# when any check failed. A container whose systemd is not in a final state
+# 300 s after starting is reported as a FAIL.
 set -u
 
 MODES=${1:-both}
@@ -72,7 +72,7 @@ run_mode() {
             break
         fi
         if [ "$waited" -ge 300 ]; then
-            state="still '${state:-no answer}' after 300 s"
+            state="still '${state:-no output}' after 300 s"
             break
         fi
         sleep 2
@@ -101,7 +101,7 @@ run_mode() {
     case $remount in
         *rc=0*) result FAIL "$mode: a service cannot remount the cgroup tree" "$remount" ;;
         *rc=*) result PASS "$mode: a service cannot remount the cgroup tree" "$remount" ;;
-        *) result FAIL "$mode: a service cannot remount the cgroup tree" "no answer: $remount" ;;
+        *) result FAIL "$mode: a service cannot remount the cgroup tree" "no output: $remount" ;;
     esac
 
     own=$(docker exec "$NAME" cat /proc/1/cgroup 2>/dev/null)

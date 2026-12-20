@@ -1,5 +1,5 @@
-"""Tests of installer_zip against an archive appended to other bytes, as an
-installer carries one.
+"""Tests of installer_zip against an archive appended to other bytes, as in an
+installer.
 
 python3 -I -m unittest discover -s scripts -p 'test_*.py'
 """

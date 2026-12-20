@@ -37,7 +37,7 @@ import urllib.request
 CRATES_IO = "registry+https://github.com/rust-lang/crates.io-index"
 API = "https://crates.io/api/v1/crates/"
 USER_AGENT = "crate-age-check"
-# crates.io asks automated clients for at most one request per second.
+# crates.io's crawler policy allows automated clients one request per second.
 REQUEST_INTERVAL_SECONDS = 1.0
 ATTEMPTS = 4
 EXCEPTIONS_FILE = "crate-age-exceptions.toml"
@@ -153,7 +153,7 @@ def published(created_at):
 
 
 def compatibility_key(version):
-    """The part of a version that caret requirements hold fixed: the major
+    """The part of a version that caret requirements keep fixed: the major
     version from 1.0 on, the minor version below it, the patch below 0.1."""
     core = version.split("+")[0].split("-")[0]
     major, minor, patch = (int(part) for part in core.split("."))

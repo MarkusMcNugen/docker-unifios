@@ -1,11 +1,11 @@
 #!/bin/sh
 # Migration test of the docker-unifios image: install UniFi OS Server FROM
 # (default 5.1.42, a bullseye build), set up a local owner and add a network
-# to UniFi Network, then recreate the container asking for TO (default
+# to UniFi Network, then recreate the container set to TO (default
 # 6.0.24, a trixie build) over the same appdata, and check that the build
-# starts, that systemd has no failed unit, that the journal still holds a
+# starts, that systemd has no failed unit, that the journal still has a
 # line written on FROM, that the owner still signs in and that UniFi Network
-# answers with the network kept. INFO lines report the
+# replies with the network kept. INFO lines report the
 # trixie migration's traces: the image entrypoint's lines, whether
 # /persistent/.migrated60 is written, the dpkg cache folders, UniFi
 # Network's version before and after, and what a restart afterwards repeats.
@@ -23,7 +23,7 @@
 # Prints PASS, FAIL and INFO lines; the container, the test network, the
 # image and the work folder are removed on every exit path.
 # A wait that passes its bound is a FAIL: 1800 s for an unpack, 900 s for
-# systemd, 900 s for UniFi OS and UniFi Network to answer and for setup's
+# systemd, 900 s for UniFi OS and UniFi Network to reply and for setup's
 # restore.
 #
 # usage: sh migrate.sh SOURCE.tar.gz [FROM] [TO]
@@ -73,8 +73,8 @@ wait_log() {
     return 1
 }
 
-# wait_systemd SECONDS: waits for systemd to reach running or degraded,
-# leaving its last answer in $state and the seconds waited in $waited.
+# wait_systemd SECONDS: waits until systemd is running or degraded,
+# leaving its last state in $state and the seconds waited in $waited.
 wait_systemd() {
     state=""
     waited=0
@@ -87,7 +87,7 @@ wait_systemd() {
     return 1
 }
 
-# wait_ping SECONDS: waits for UniFi OS to answer /api/ping with a 2xx.
+# wait_ping SECONDS: waits for UniFi OS to reply to /api/ping with a 2xx.
 wait_ping() {
     waited=0
     while [ "$waited" -lt "$1" ]; do
@@ -137,7 +137,7 @@ sign_in() {
 }
 
 # network METHOD PATH [CURL ARGUMENT...]: calls UniFi Network at PATH as the
-# signed-in owner; prints the answer's body, then its HTTP status on a line
+# signed-in owner; prints the reply's body, then its HTTP status on a line
 # of its own.
 network() {
     method=$1
@@ -158,7 +158,7 @@ wait_network() {
     return 1
 }
 
-# marker_kept: whether the container's journal still holds the line this run
+# marker_kept: whether the container's journal still has the line this run
 # wrote on FROM.
 marker_kept() {
     [ "$("$ENGINE" exec "$NAME" journalctl -t unifios-test --no-pager -q 2>/dev/null | grep -c "journal marker $$")" -gt 0 ]
@@ -197,9 +197,9 @@ else
     result FAIL "UniFi OS Server $FROM unpacks and starts" "$("$ENGINE" logs "$NAME" 2>&1 | grep -E '^unifios:' | tail -n 3 | tr '\n' ' ')"
     exit 1
 fi
-wait_systemd 900 || result FAIL "systemd reaches a final state on $FROM" "'$state' after $waited s"
+wait_systemd 900 || result FAIL "systemd settles in a final state on $FROM" "'$state' after $waited s"
 if ! wait_ping 900; then
-    result FAIL "UniFi OS $FROM answers /api/ping" "HTTP ${ping:-none} after $waited s"
+    result FAIL "UniFi OS $FROM replies to /api/ping" "HTTP ${ping:-none} after $waited s"
     exit 1
 fi
 owner_password="Aa1-$(openssl rand -hex 16)"
@@ -213,7 +213,7 @@ else
     exit 1
 fi
 if ! wait_network 900; then
-    result FAIL "UniFi Network answers on $FROM" "no 200 from /proxy/network/api/self/sites after $waited s"
+    result FAIL "UniFi Network replies on $FROM" "no 200 from /proxy/network/api/self/sites after $waited s"
     exit 1
 fi
 added=$(network POST /api/s/default/rest/networkconf \
@@ -254,14 +254,14 @@ else
     result FAIL "the owner set up on $FROM signs in on $TO" "ping HTTP ${ping:-none}; $(printf '%s\n' "${login:-}" | head -n 1)"
 fi
 if wait_network 900; then
-    result PASS "UniFi Network answers on $TO" "sites HTTP 200 after about $waited s"
+    result PASS "UniFi Network replies on $TO" "sites HTTP 200 after about $waited s"
     if network GET /api/s/default/rest/networkconf | grep -q '"name" *: *"migrate-test"'; then
         result PASS "the network added on $FROM is kept on $TO" "migrate-test"
     else
         result FAIL "the network added on $FROM is kept on $TO" "$(network GET /api/s/default/rest/networkconf | tr '\n' ' ' | cut -c1-300)"
     fi
 else
-    result FAIL "UniFi Network answers on $TO" "no 200 from /proxy/network/api/self/sites after $waited s"
+    result FAIL "UniFi Network replies on $TO" "no 200 from /proxy/network/api/self/sites after $waited s"
 fi
 traces "on $TO"
 
@@ -303,7 +303,7 @@ case $(record) in
         result FAIL "a gateway added to UniFi Network's database is recorded as the container stops" "'$(record)'" ;;
 esac
 "$ENGINE" start "$NAME" >/dev/null 2>&1
-wait_systemd 900 || result FAIL "systemd reaches a final state after the gateway is added" "'$state' after $waited s"
+wait_systemd 900 || result FAIL "systemd settles in a final state after the gateway is added" "'$state' after $waited s"
 
 backup="" url="" fetched=""
 if wait_ping 900 && sign_in && wait_network 900; then
@@ -395,7 +395,7 @@ else
         "restore HTTP '$restored', gateways '$gateways' after $waited s, running $("$ENGINE" inspect -f '{{.State.Running}}' "$NAME" 2>&1); $("$ENGINE" exec "$NAME" journalctl -u unifi-core --no-pager 2>/dev/null | grep -i -E 'restore|import' | tail -n 3 | tr '\n' ' ' | cut -c1-400)"
 fi
 # Setup's import signs its owner in through a UI account, which this test
-# cannot hold, so the local owner's sign-in after it is reported, not judged.
+# does not have, so the local owner's sign-in after it is reported, not judged.
 echo "INFO the local owner's sign-in after setup's import: $("$ENGINE" exec "$NAME" curl -sk -m 60 -w ' HTTP %{http_code}' \
     -H 'Content-Type: application/json' --data "{\"username\":\"tester\",\"password\":\"$owner_password\"}" \
     https://127.0.0.1/api/auth/login 2>&1 | tr '\n' ' ' | cut -c1-240)"

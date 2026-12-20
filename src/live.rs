@@ -19,7 +19,7 @@ const API: &str = "https://community.svc.ui.com/";
 const DOWNLOADS: &str = "https://fw-download.ubnt.com/data/unifi-os-server/";
 const TITLE: &str = "UniFi OS Server";
 const BUNDLE: &str = "/assets/index-";
-/// The most a page, the script bundle or an answer is read to; a longer one
+/// The most a page, the script bundle or a reply is read to; a longer one
 /// is an error, not cut short.
 const MOST: u64 = 64 << 20;
 
@@ -27,7 +27,7 @@ const MOST: u64 = 64 << 20;
 #[derive(Debug, PartialEq)]
 pub struct Release {
     pub version: String,
-    /// The address of its installer for the platform asked for.
+    /// The address of its installer for the platform named.
     pub url: String,
 }
 
@@ -49,10 +49,10 @@ pub fn newest(platform: &str) -> Result<Release> {
         let releases = &data["releases"];
         let items = releases["items"]
             .as_array()
-            .ok_or_else(|| Error::new(format!("GetReleases answered without items: {data}")))?;
-        let total = releases["totalCount"].as_u64().ok_or_else(|| {
-            Error::new(format!("GetReleases answered without totalCount: {data}"))
-        })?;
+            .ok_or_else(|| Error::new(format!("GetReleases returned no items: {data}")))?;
+        let total = releases["totalCount"]
+            .as_u64()
+            .ok_or_else(|| Error::new(format!("GetReleases returned no totalCount: {data}")))?;
         for item in items {
             if item["title"].as_str() != Some(TITLE) {
                 continue;
@@ -212,7 +212,7 @@ impl Api {
         Ok(document)
     }
 
-    /// The data the API answers to the query `name` with `variables`.
+    /// The data the API returns for the query `name` with `variables`.
     fn call(&self, agent: &Agent, name: &str, variables: Value) -> Result<Value> {
         let body =
             json!({"operationName": name, "query": self.document(name)?, "variables": variables})
@@ -227,9 +227,9 @@ impl Api {
             .with_config()
             .limit(MOST)
             .read_to_string()
-            .context(|| format!("read the answer to {name}"))?;
+            .context(|| format!("read the reply to {name}"))?;
         let mut answer: Value =
-            serde_json::from_str(&text).context(|| format!("the answer to {name}"))?;
+            serde_json::from_str(&text).context(|| format!("the reply to {name}"))?;
         match answer.get("errors") {
             None | Some(Value::Null) => {}
             Some(Value::Array(errors)) if errors.is_empty() => {}
@@ -237,7 +237,7 @@ impl Api {
         }
         match answer.get_mut("data") {
             Some(data) if !data.is_null() => Ok(data.take()),
-            _ => Err(Error::new(format!("the answer to {name} holds no data"))),
+            _ => Err(Error::new(format!("the reply to {name} has no data"))),
         }
     }
 }

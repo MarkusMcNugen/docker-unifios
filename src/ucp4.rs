@@ -3,7 +3,7 @@
 //! Each part is eight bytes of meta (kind: 1 header, 2 body; format: 1 JSON,
 //! 2 UTF-8 text, 3 binary; 1 when the data is zlib-compressed; a reserved
 //! byte; the data's length as a big-endian u32) followed by its data. The
-//! header is a JSON object holding the message's id, type and timestamp.
+//! header is a JSON object with the message's id, type and timestamp.
 //! A message may span WebSocket frames, and a frame may end one message and
 //! begin the next.
 

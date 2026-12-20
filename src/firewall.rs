@@ -1,14 +1,14 @@
 //! The container's inbound allow-list. Before UniFi OS starts, one nf_tables
 //! table is written into the container's own network namespace: an inbound
 //! packet is dropped unless it arrives on loopback, belongs to a connection
-//! already allowed, is ICMP or ICMPv6, or reaches a port Ubiquiti's
+//! already allowed, is ICMP or ICMPv6, or is for a port Ubiquiti's
 //! portmap.json publishes, the web interface on tcp 80 and 443, or device
-//! discovery on udp 10001; tcp 8443 opens only when asked for. A namespace
+//! discovery on udp 10001; tcp 8443 opens only with UNIFIOS_ALLOW_8443=true. A namespace
 //! that shows the host's devices or another program's sockets is shared,
 //! as host networking shares the host's, and gets no rules.
 //!
-//! Packets arriving on an ipvlan or macvlan interface can carry the host's
-//! conntrack entry, which this namespace's conntrack then leaves in place.
+//! Packets arriving on an ipvlan or macvlan interface can already have the
+//! host's conntrack entry, which this namespace's conntrack then leaves in place.
 //! tc's ct action on such an interface's ingress tracks them here again;
 //! where the kernel has no such action, replies are told apart by rule
 //! instead: tcp that is not a bare SYN, and udp to the ephemeral ports.
@@ -37,7 +37,7 @@ const CHAIN: &str = "input";
 const IPPROTO_ICMPV6: u8 = 58;
 /// The web interface, open beside portmap.json's ports.
 const ALWAYS_TCP: [u16; 2] = [80, 443];
-/// Device discovery, and the relay that carries it on Docker's bridge,
+/// Device discovery, and the relay that forwards it on Docker's bridge,
 /// open beside portmap.json's ports.
 const ALWAYS_UDP: [u16; 2] = [10001, crate::relay::PORT];
 
@@ -245,16 +245,16 @@ pub enum Replies {
     Stateless { first: u16, last: u16 },
 }
 
-/// The interface kinds whose packets from outside can reach the container
-/// still carrying the host's conntrack entry: Linux hands their frames over
+/// The interface kinds whose packets from outside can arrive in the container
+/// with the host's conntrack entry still set: Linux passes their frames on
 /// without clearing it, so a host that tracks them on the way, as bridge
-/// netfilter does on a bridge parent, decides their ct state here.
+/// netfilter does on a bridge parent, sets their ct state here.
 const TAGGED_KINDS: [&str; 2] = ["ipvlan", "macvlan"];
 
 /// The ports the kernel picks a connection's local port from.
 const PORT_RANGE: &str = "/proc/sys/net/ipv4/ip_local_port_range";
 
-/// The first and last port of the range ip_local_port_range holds.
+/// The first and last port of the range in ip_local_port_range.
 fn port_range(text: &str) -> Result<(u16, u16)> {
     let numbers: Vec<&str> = text.split_whitespace().collect();
     let [first, last] = numbers.as_slice() else {
@@ -313,7 +313,7 @@ pub fn prepare_replies(net: &Path) -> Result<Replies> {
     if failed.is_empty() {
         if !retracked.is_empty() {
             log(&format!(
-                "firewall: packets arriving on {} can carry the host's connection tracking, so tc's ct action tracks them again in this container",
+                "firewall: packets arriving on {} can already be tracked by the host's connection tracking, so tc's ct action tracks them again in this container",
                 retracked.join(", ")
             ));
         }
@@ -324,7 +324,7 @@ pub fn prepare_replies(net: &Path) -> Result<Replies> {
     let names: Vec<&str> = failed.iter().map(|(name, _)| name.as_str()).collect();
     let reasons: Vec<&str> = failed.iter().map(|(_, reason)| reason.as_str()).collect();
     log(&format!(
-        "firewall: packets arriving on {} can carry the host's connection tracking, and tc's ct action could not be added ({}), so replies pass by rule: tcp that is not a bare SYN, and udp to ports {first}-{last}",
+        "firewall: packets arriving on {} can already be tracked by the host's connection tracking, and tc's ct action could not be added ({}), so replies pass by rule: tcp that is not a bare SYN, and udp to ports {first}-{last}",
         names.join(", "),
         reasons.join("; ")
     ));

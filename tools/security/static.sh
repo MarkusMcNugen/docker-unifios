@@ -3,7 +3,7 @@
 # run from an image pinned by digest: hadolint on the Dockerfile, shellcheck
 # on every shell script, actionlint on the GitHub workflows, and semgrep's
 # Rust, secrets and security-audit rules on the whole tree, whose findings
-# judge.py holds against accepted.tsv.
+# judge.py checks against accepted.tsv.
 # Each check prints `CHECK <name> ok` or `CHECK <name> FAILED` with the
 # scanner's own lines, and the closing `RESULT rc=0` means every check
 # passed. The work folder is removed on every exit path.
@@ -62,7 +62,7 @@ EOF
 echo "INFO shell scripts: $*"
 check shellcheck "$ENGINE" run --rm -v "$WORK/src:/src:ro" -w /src "$SHELLCHECK" "$@"
 
-# The tarball holds no .git, so actionlint is given its configuration and
+# The tarball has no .git, so actionlint is given its configuration and
 # each workflow file instead of finding the repository itself.
 set --
 for workflow in "$WORK"/src/.github/workflows/*.yml; do

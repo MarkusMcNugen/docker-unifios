@@ -34,33 +34,33 @@ ENGINE=docker CGROUP_MODE=docker sh tools/zen3/first-boot.sh source.tar.gz
 
 The test builds the image and starts it against Ubiquiti's real installer, on a test network of its own. It checks:
 
-- that an appdata folder other users cannot pass through, and a container without a virtual eth0, are each refused before anything changes;
-- that the unpack ends within 1800 s and systemd starts within 900 s;
-- systemd's bounding set;
-- that Debian's daily apt timers are masked;
-- that only sudo and D-Bus's helper keep setuid or setgid bits, while UniFi Network's account can still use sudo;
-- that each of the build's tested Debian updates is installed at its version;
-- the install's machine ID and UniFi OS's health;
-- that the UOS Server Manager connects to UniFi Core and keeps UniFi OS's state in the appdata volume, and that the discovery relay runs;
-- from a second container, that every listening tcp port the firewall allows answers and every other one is dropped;
-- that UniFi OS's services have no task limit below the container's pids limit;
-- that a support file built through setup's own request holds the manager's `unifios` folder with the image's state, settings and journal and no backup, and leaves no root-owned folder behind;
-- that UniFi OS sets up a local owner through its own setup request, and that the owner signs in;
-- a restart asked for in UniFi OS, which must end the container through the manager, and the start after it, which must not unpack again;
-- a recreate, which must reuse the cached installer, keep the machine ID and what the persistent journal holds, and make the install a snakeoil key of its own;
-- a record naming another build, which must clean the container's root;
-- a tampered cached installer and a tampered cached Debian package, each of which must be refused and fetched again;
-- a recreate asking for the older 6.0.21, which must be refused before anything changes, and another with `UNIFIOS_ALLOW_DOWNGRADE=true` while Debian's servers cannot be reached, which must install it on Ubiquiti's packages and keep the machine ID;
-- `UNIFIOS_DEBIAN_UPDATES=none`, which must start UniFi OS on Ubiquiti's packages, with `UNIFIOS_ALLOW_8443=true`, which must let tcp 8443 answer from another container;
-- `UNIFIOS_DEBIAN_UPDATES=latest`, which must install Debian's newest fixes and still leave setuid bits only on sudo and D-Bus's helper;
-- a forced kill, as when a stop runs past its timeout, after which UniFi OS must start again on its data and the owner must still sign in;
-- a reset asked for in UniFi OS, which the manager must record before ending the container, and which the next start must carry out by moving UniFi OS's data into `reset-<date>-<time>`, so that UniFi OS starts without the owner set up before;
-- a start on an ipvlan interface, which must add tc's ct action to its ingress, write the banner and color its lines with `UNIFIOS_COLOR=always`, and with `auto` color them only on a terminal; and a start whose ingress is taken beforehand, which must write the stateless reply rules, get answers from outside, and still open a new connection only on a published port;
-- two starts with `UOS_VERSION=live`: with Ubiquiti's community site out of reach, which must say so in three warning lines and install the catalog's newest, and with it in reach, which must name the newest release Ubiquiti's posts list.
+- That an appdata folder other users cannot pass through, and a container without a virtual eth0, are each refused before anything changes.
+- That the unpack ends within 1800 s and systemd starts within 900 s.
+- The capability bounding set systemd runs with.
+- That Debian's daily apt timers are masked.
+- That only sudo and D-Bus's helper keep setuid or setgid bits, while UniFi Network's account can still use sudo.
+- That each of the build's tested Debian updates is installed at its version.
+- The install's machine ID and UniFi OS's health.
+- That the UOS Server Manager connects to UniFi Core and keeps UniFi OS's state in the appdata volume, and that the discovery relay runs.
+- From a second container, that every listening tcp port the firewall allows is open and every other one is dropped.
+- That UniFi OS's services have no task limit below the container's pids limit.
+- That a support file built through setup's own request has the manager's `unifios` folder with the image's state, settings and journal and no backup, and leaves no root-owned folder behind.
+- That UniFi OS sets up a local owner through its own setup request, and that the owner signs in.
+- A restart asked for in UniFi OS, which must end the container through the manager, and the start after it, which must not unpack again.
+- A recreate, which must reuse the cached installer, keep the machine ID and what the persistent journal has in it, and make the install a snakeoil key of its own.
+- A record naming another build, which must clean the container's root.
+- A tampered cached installer and a tampered cached Debian package, each of which must be refused and fetched again.
+- A recreate set to the older 6.0.21, which must be refused before anything changes, and another with `UNIFIOS_ALLOW_DOWNGRADE=true` while Debian's servers are blocked, which must install it on Ubiquiti's packages and keep the machine ID.
+- A start with `UNIFIOS_DEBIAN_UPDATES=none`, which must start UniFi OS on Ubiquiti's packages, with `UNIFIOS_ALLOW_8443=true`, which must open tcp 8443 to another container.
+- A start with `UNIFIOS_DEBIAN_UPDATES=latest`, which must install Debian's newest fixes and still leave setuid bits only on sudo and D-Bus's helper.
+- A forced kill, as when a stop runs past its timeout, after which UniFi OS must start again on its data and the owner must still sign in.
+- A reset asked for in UniFi OS, which the manager must record before ending the container, and which the next start must complete by moving UniFi OS's data into `reset-<date>-<time>`, so that UniFi OS starts without the owner set up before.
+- A start on an ipvlan interface, which must add tc's ct action to its ingress, write the banner and color its lines with `UNIFIOS_COLOR=always`, and with `auto` color them only on a terminal; and a start whose ingress is taken beforehand, which must write the stateless reply rules, get replies from outside, and still open a new connection only on a published port.
+- Two starts with `UOS_VERSION=live`: with Ubiquiti's community site blocked, which must log three warnings and install the catalog's newest, and with it open, which must name the newest release Ubiquiti's posts list.
 
 Each check prints a `PASS`, `FAIL` or `INFO` line, and the closing `RESULT 0 failed` means every check passed.
 
-With `SECURITY_REPORTS` set to a folder, the test also scans the running system once systemd is up and writes the reports there: trivy's of the image and of the assembled UniFi OS system, testssl.sh's of tcp 443 and 8444, and ZAP's baseline scan of the web interface. BishopFox's check for the login bypass fixed in 5.0.8 must find the web interface patched. `tools/security/judge.py` then holds every finding against `tools/security/accepted.tsv`, which names each kind of finding the image accepts and why, and any other finding fails the test.
+With `SECURITY_REPORTS` set to a folder, the test also scans the running system once systemd is up and writes the reports there: trivy's of the image and of the assembled UniFi OS system, testssl.sh's of tcp 443 and 8444, and ZAP's baseline scan of the web interface. BishopFox's check for the login bypass fixed in 5.0.8 must find the web interface patched. `tools/security/judge.py` then checks every finding against `tools/security/accepted.tsv`, which names each kind of finding the image accepts and why, and any other finding fails the test.
 
 | Setting | Default | Does |
 |---|---|---|
@@ -76,7 +76,7 @@ With `SECURITY_REPORTS` set to a folder, the test also scans the running system 
 sh tools/zen3/migrate.sh source.tar.gz [FROM] [TO]
 ```
 
-The test installs `FROM` (default 5.1.42), sets up a local owner and adds a network in UniFi Network, then recreates the container with `TO` (default 6.0.24) over the same appdata. It checks that `TO` starts with no failed unit, that the journal keeps a line written on `FROM`, that the owner still signs in, and that UniFi Network still holds the network. On `TO` it checks the adopted-device record: that the UOS Server Manager writes it from UniFi Network's database, that a gateway added to the database is recorded as the container stops, and that a start reads the adopted devices from a UniFi Network backup, both waiting in `import` and as the newest automatic backup. Last, a fresh install with that backup in `import` goes through setup's import, which must restore the gateway. INFO lines report the traces of the move from bullseye to trixie.
+The test installs `FROM` (default 5.1.42), sets up a local owner and adds a network in UniFi Network, then recreates the container with `TO` (default 6.0.24) over the same appdata. It checks that `TO` starts with no failed unit, that the journal keeps a line written on `FROM`, that the owner still signs in, and that UniFi Network still has the network. On `TO` it checks the adopted-device record: that the UOS Server Manager writes it from UniFi Network's database, that a gateway added to the database is recorded as the container stops, and that a start reads the adopted devices from a UniFi Network backup, both waiting in `import` and as the newest automatic backup. Last, a fresh install with that backup in `import` goes through setup's import, which must restore the gateway. INFO lines report the traces of the move from bullseye to trixie.
 
 ## Test an import from a classic controller
 
@@ -102,4 +102,4 @@ Setup's upload takes a backup only from a signed-in UI account, so `upload` need
 sh tools/security/static.sh source.tar.gz
 ```
 
-hadolint reads the Dockerfile, shellcheck every shell script, actionlint the GitHub workflows, and semgrep the whole source with its Rust, secrets and security-audit rules. Each runs from an image pinned by digest. `tools/security/judge.py` holds semgrep's findings against `tools/security/accepted.tsv`, so a finding the file does not accept fails the check. Each check prints `CHECK <name> ok` or `CHECK <name> FAILED` with the scanner's own lines, and the closing `RESULT rc=0` means every check passed.
+hadolint reads the Dockerfile, shellcheck every shell script, actionlint the GitHub workflows, and semgrep the whole source with its Rust, secrets and security-audit rules. Each runs from an image pinned by digest. `tools/security/judge.py` checks semgrep's findings against `tools/security/accepted.tsv`, so a finding the file does not accept fails the check. Each check prints `CHECK <name> ok` or `CHECK <name> FAILED` with the scanner's own lines, and the closing `RESULT rc=0` means every check passed.

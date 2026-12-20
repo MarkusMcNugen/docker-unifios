@@ -13,8 +13,8 @@ unknown or whose Linux installers or checksums are missing stops the run.
 The catalog's floor is kept, and builds below it are left out.
 
 Exit status: 0 when the catalog was written or this text printed for -h,
-1 when the catalog's floor or a post could not be read, 2 when Ubiquiti's
-servers could not be reached.
+1 when the catalog's floor or a post could not be read, 2 when no connection
+to Ubiquiti's servers could be made.
 """
 
 import json
@@ -111,7 +111,7 @@ def published_sha256(url):
     text = raw.decode("ascii", "replace").strip().lower()
     digest = text.split()[0] if text else ""
     if not SHA256.fullmatch(digest):
-        raise ValueError(f"{url}.sha256sum holds no SHA-256: {text[:100]!r}")
+        raise ValueError(f"{url}.sha256sum has no SHA-256 in it: {text[:100]!r}")
     return digest
 
 
@@ -119,7 +119,7 @@ def byte_range(url, start, end):
     """Bytes start to end, both included, of the file at url."""
     raw, _ = fetch(url, extra_headers={"Range": f"bytes={start}-{end}"})
     if len(raw) != end - start + 1:
-        raise ValueError(f"{url} answered {len(raw)} bytes for the range {start}-{end}")
+        raise ValueError(f"{url} returned {len(raw)} bytes for the range {start}-{end}")
     return raw
 
 
@@ -191,7 +191,7 @@ def main(argv):
     try:
         found = builds(Api(bundle_text()))
     except Unreachable as error:
-        print(f"could not reach Ubiquiti: {error}", file=sys.stderr, flush=True)
+        print(f"could not connect to Ubiquiti's servers: {error}", file=sys.stderr, flush=True)
         return 2
     except (ValueError, KeyError, TypeError, struct.error, zlib.error) as error:
         print(f"could not read the release posts: {error}", file=sys.stderr, flush=True)

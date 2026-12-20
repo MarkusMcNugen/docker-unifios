@@ -3,7 +3,7 @@
 
 Usage: python3 scripts/debian-snapshot.py [catalog/uos.json [catalog/debian.json]]
 
-For each build in the catalog whose installer carries a trixie package status
+For each build in the catalog whose installer has a trixie package status
 (6.x; 5.x builds run bullseye, whose sources Ubiquiti froze, and take
 nothing), reads that status and the Debian archive keyring beside it from the
 installer's ZIP with range requests. For trixie, trixie-updates and
@@ -20,8 +20,8 @@ packages do not satisfy stops the run, since a build must not take it
 untested.
 
 Exit status: 0 when the file was written or this text printed for -h, 1 when
-a package status, index, signature or dependency failed its check, 2 when a
-server could not be reached.
+a package status, index, signature or dependency failed its check, 2 when no
+connection to a server could be made.
 """
 
 import email.utils
@@ -78,7 +78,7 @@ def fetch(url, extra_headers=None):
 def byte_range(url, start, end):
     raw = fetch(url, {"Range": f"bytes={start}-{end}"})
     if len(raw) != end - start + 1:
-        raise ValueError(f"{url} answered {len(raw)} bytes for the range {start}-{end}")
+        raise ValueError(f"{url} returned {len(raw)} bytes for the range {start}-{end}")
     return raw
 
 
@@ -151,7 +151,7 @@ class Suite:
                     stream.write(keyring)
                 # gpgv looks a keyring name without a slash up in its home
                 # directory, so the keyring is named ./keyring.gpg from inside
-                # the folder that holds it.
+                # the folder it is in.
                 result = subprocess.run(["gpgv", "--keyring", "./keyring.gpg", "--output", "-", "InRelease"],
                                         cwd=work, capture_output=True, check=False)
             if result.returncode != 0:
@@ -187,7 +187,7 @@ class Suite:
 
 
 def updates_for(build, suites):
-    """The updates one build takes, or None when its installer carries no
+    """The updates one build takes, or None when its installer has no
     trixie package status."""
     url, size = build["url"], build["size"]
     archive = installer_zip.Archive(lambda start, end: byte_range(url, start, end), size, url)
@@ -255,7 +255,7 @@ def main(argv):
             builds.append({"version": build["version"], "platform": build["platform"], "updates": updates})
             print(f"{build['version']} {build['platform']}: {len(updates)} updates", flush=True)
     except Unreachable as error:
-        print(f"could not reach a server: {error}", file=sys.stderr, flush=True)
+        print(f"could not connect to a server: {error}", file=sys.stderr, flush=True)
         return 2
     except (OSError, ValueError, KeyError, lzma.LZMAError, zlib.error, struct.error) as error:
         print(f"could not make the snapshot: {error}", file=sys.stderr, flush=True)

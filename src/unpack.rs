@@ -6,7 +6,7 @@
 //! it. Extended attributes such as file capabilities are set after the
 //! owner (which would clear them), and directory times are set once the
 //! layer is complete. Paths Docker manages, our own files, and persistent
-//! storage that already holds data are never written.
+//! storage that already has data are never written.
 
 use std::collections::BTreeSet;
 use std::ffi::OsStr;

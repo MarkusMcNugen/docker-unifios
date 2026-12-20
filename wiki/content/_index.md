@@ -37,4 +37,4 @@ Ubiquiti's UniFi OS Server in one container. It downloads Ubiquiti's own install
 - [The Appdata Volume](docs/reference/appdata-volume/) - the folders UniFi OS keeps its data in, the installer cache and the image's own records.
 - [Ports](docs/reference/ports/) - what the firewall lets in, what it keeps closed, and its rules.
 - [Log Messages](docs/reference/log-messages/) - the lines a start writes, in order, and what each means.
-- [Versions And The Catalog](docs/reference/versions-and-catalog/) - where builds come from, the floor, and what each catalog entry holds.
+- [Versions And The Catalog](docs/reference/versions-and-catalog/) - where builds come from, the floor, and what each catalog entry contains.

@@ -72,7 +72,7 @@ fn read_or_end(input: &mut impl Read, buf: &mut [u8]) -> io::Result<bool> {
     Ok(true)
 }
 
-/// Whether an entry's extra field holds a Zip64 field.
+/// Whether an entry's extra field has a Zip64 field.
 fn has_zip64(extra: &[u8]) -> bool {
     let mut at = 0;
     while at + 4 <= extra.len() {
@@ -107,7 +107,7 @@ fn descriptor(input: &mut impl Read, zip64: bool) -> io::Result<(u32, u64)> {
     }
 }
 
-/// Hands `data` to `read` when the entry is `wanted`, then reads the rest of
+/// Passes `data` to `read` when the entry is `wanted`, then reads the rest of
 /// it, so that its CRC-32 and length cover all of it.
 fn consume<T, F: FnOnce(&mut dyn Read) -> Result<T>>(
     data: &mut dyn Read,
@@ -147,7 +147,7 @@ pub fn find<T>(
         }
         if signature != LOCAL {
             return Err(Error::new(format!(
-                "{} holds a damaged entry header",
+                "{} has a damaged entry header",
                 zip.display()
             )));
         }

@@ -1,9 +1,9 @@
 //! The UOS Server Manager: the peer UniFi Core expects on its supervisor
 //! WebSocket, which Ubiquiti's own launcher plays on a host. It runs inside
-//! the container as a systemd service, reaches UniFi Core through nginx at
+//! the container as a systemd service, connects to UniFi Core through nginx at
 //! wss://127.0.0.1:11084/api/ws/supervisor with the per-start token UniFi
-//! Core hands out on 127.0.0.1:11081, and trusts only the certificate in
-//! UniFi Core's own config folder. It answers UniFi Core's requests and
+//! Core serves on 127.0.0.1:11081, and trusts only the certificate in
+//! UniFi Core's own config folder. It replies to UniFi Core's requests and
 //! keeps the latest state UniFi OS reports in appdata.
 
 use std::convert::Infallible;
@@ -108,7 +108,7 @@ type Socket = tungstenite::WebSocket<StreamOwned<ClientConnection, TcpStream>>;
 fn token() -> Result<String> {
     let mut answer = ureq::get(TOKEN_URL)
         .call()
-        .context(|| format!("ask {TOKEN_URL}"))?;
+        .context(|| format!("fetch {TOKEN_URL}"))?;
     let token = answer
         .body_mut()
         .read_to_string()
@@ -212,8 +212,8 @@ fn resources(appdata: &Path) -> Result<Value> {
     Ok(json!({"cpus": fixed(cpus), "ramMb": fixed(ram_mb), "storageGb": fixed(storage_gb)}))
 }
 
-/// Asks systemd to power the container off; the container's restart policy
-/// decides whether it starts again. systemctl returns once the job is queued.
+/// Tells systemd to power the container off; the container's restart policy
+/// sets whether it starts again. systemctl returns once the job is queued.
 fn end_container() -> Result<()> {
     let status = Command::new("systemctl")
         .arg("poweroff")
@@ -228,16 +228,16 @@ fn end_container() -> Result<()> {
     }
 }
 
-/// What a request leaves to do once its answer has gone out.
+/// What a request leaves to do once its reply has gone out.
 #[derive(Debug, PartialEq)]
 enum Then {
     Continue,
     EndContainer,
 }
 
-/// Where a UniFi OS update asked for from its UI waits for the next start.
+/// Where a UniFi OS update requested in its UI waits for the next start.
 pub const REQUESTED_BUILD: &str = "requested-build.json";
-/// Where a reset asked for from UniFi OS's UI waits for the next start.
+/// Where a reset requested in UniFi OS's UI waits for the next start.
 pub const RESET_REQUESTED: &str = "reset-requested.json";
 
 /// Writes `value` to `path` through a partial file renamed into place.
@@ -248,7 +248,7 @@ pub(crate) fn write_json(path: &Path, value: &Value) -> Result<()> {
     fs::rename(&partial, path).context(|| format!("write {}", path.display()))
 }
 
-/// Records the build an update from UniFi OS's UI asks for, from the
+/// Records the build an update requested in UniFi OS's UI names, from the
 /// firmware entry Ubiquiti's firmware API gave UniFi Core, unless
 /// UOS_VERSION names an exact version.
 fn request_update(appdata: &Path, body: &Body) -> Result<()> {
@@ -271,12 +271,12 @@ fn request_update(appdata: &Path, body: &Body) -> Result<()> {
         Err(error) => return Err(Error::new(format!("UOS_INSTALLER_URL: {error}"))),
     }
     let Body::Json(entry) = body else {
-        return Err(Error::new("the update request carries no firmware entry"));
+        return Err(Error::new("the update request has no firmware entry"));
     };
     let (version, request) = update_request(entry)?;
     write_json(&appdata.join(REQUESTED_BUILD), &request)?;
     log(&format!(
-        "manager: UniFi OS asked for UniFi OS Server {version}; it is installed at the next start"
+        "manager: an update to UniFi OS Server {version} was requested in UniFi OS; it is installed at the next start"
     ));
     Ok(())
 }
@@ -311,7 +311,7 @@ fn update_request(entry: &Value) -> Result<(String, Value)> {
     Ok((version, request))
 }
 
-/// The answer to `action`, and what is left to do once it has gone out.
+/// The reply to `action`, and what is left to do once it has gone out.
 fn request(
     appdata: &Path,
     action: &str,
@@ -357,7 +357,7 @@ fn request(
 /// support file.
 fn support_folder(body: &Body) -> Result<PathBuf> {
     let Body::Json(value) = body else {
-        return Err(Error::new("the request carries no JSON body"));
+        return Err(Error::new("the request has no JSON body"));
     };
     value
         .get("baseDir")
@@ -366,7 +366,7 @@ fn support_folder(body: &Body) -> Result<PathBuf> {
         .ok_or_else(|| Error::new(format!("the request names no baseDir: {value}")))
 }
 
-/// The answer to setup's request for the classic controller's backup:
+/// The reply to setup's request for the classic controller's backup:
 /// whether it now waits where setup restores it from, and if not, why.
 fn legacy_backup(appdata: &Path) -> Value {
     match legacy::backup_for_setup(appdata) {
@@ -464,8 +464,9 @@ fn respond(appdata: &Path, message: &Message) -> Result<Option<(Message, Then)>>
     }
 }
 
-/// Answers UniFi Core until it closes the socket, and asks `reports` for a
-/// read of Network's adopted devices after each report on UniFi Network.
+/// Replies to UniFi Core until it closes the socket, and requests from
+/// `reports` a read of Network's adopted devices after each report on UniFi
+/// Network.
 fn serve(appdata: &Path, socket: &mut Socket, reports: &Sender<()>) -> Result<()> {
     let mut decoder = Decoder::default();
     loop {
@@ -484,7 +485,7 @@ fn serve(appdata: &Path, socket: &mut Socket, reports: &Sender<()>) -> Result<()
             if reports_network(&message) {
                 reports.send(()).map_err(|error| {
                     Error::new(format!(
-                        "ask for a read of UniFi Network's adopted devices: {error}"
+                        "request a read of UniFi Network's adopted devices: {error}"
                     ))
                 })?;
             }
@@ -494,7 +495,7 @@ fn serve(appdata: &Path, socket: &mut Socket, reports: &Sender<()>) -> Result<()
                         ucp4::encode(&reply, false)?.into(),
                     ))
                     .map_err(|error| {
-                        Error::new(format!("answer on the supervisor socket: {error}"))
+                        Error::new(format!("reply on the supervisor socket: {error}"))
                     })?;
                 if then == Then::EndContainer {
                     end_container()?;
@@ -531,7 +532,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn answers_get_ports_with_the_request_id() {
+    fn replies_to_get_ports_with_the_request_id() {
         let request = Message {
             header: json!({"id": "a1", "type": "request", "action": "getPorts", "timestamp": 1}),
             body: Body::Json(json!({})),
@@ -561,7 +562,7 @@ mod tests {
     }
 
     #[test]
-    fn ends_the_container_only_after_answering_a_restart() {
+    fn ends_the_container_only_after_replying_to_a_restart() {
         let request = Message {
             header: json!({"id": "c3", "type": "request", "action": "restart", "timestamp": 1}),
             body: Body::Json(json!({})),
@@ -575,7 +576,7 @@ mod tests {
     }
 
     #[test]
-    fn asks_for_a_device_read_on_each_report_for_unifi_network() {
+    fn requests_a_device_read_on_each_report_for_unifi_network() {
         let event = |body: Value| Message {
             header: json!({"id": "e1", "type": "event", "name": "runnableStateChanged", "timestamp": 1}),
             body: Body::Json(body),
@@ -617,7 +618,7 @@ mod tests {
     }
 
     #[test]
-    fn records_a_reset_and_ends_the_container_after_answering() {
+    fn records_a_reset_and_ends_the_container_after_replying() {
         let appdata = crate::scratch::folder("reset-request");
         let request = Message {
             header: json!({"id": "t1", "type": "request", "action": "resetToDefaults", "timestamp": 1}),

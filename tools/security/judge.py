@@ -1,4 +1,4 @@
-"""Holds scanners' findings against the accepted list.
+"""Checks scanners' findings against the accepted list.
 
 judge.py REPORTS ACCEPTED SOURCE...
 
@@ -11,7 +11,7 @@ per finding: accepted, with the reason, or not accepted. Exits 1 when a
 finding is not accepted or a named source has no report, since a scan that
 wrote nothing has not shown there is nothing.
 
-ACCEPTED holds one accepted kind of finding a line: the tool, a regular
+ACCEPTED has one accepted kind of finding a line: the tool, a regular
 expression the finding's id must match in full, where it may occur and the
 reason, separated by tabs; lines starting with # are comments. A trivy
 vulnerability's where ends in fixed=<version> or no-fix. A semgrep id is its rule, and where is searched in the finding's

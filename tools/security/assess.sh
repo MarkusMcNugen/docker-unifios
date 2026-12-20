@@ -1,8 +1,8 @@
 #!/bin/bash
-# The security assessment before a release, of IMAGE as the network reaches
+# The security assessment before a release, of IMAGE as the network sees
 # it. A container of IMAGE installs and runs UniFi OS on a network of its own
 # at a fixed address. Signed out, before UniFi OS is set up, nuclei and nikto
-# scan every web port the firewall lets in that answers, and ZAP spiders and
+# scan every web port the firewall lets in that replies, and ZAP spiders and
 # actively scans the web interface, kept away from the setup requests so the
 # install stays unset. UniFi OS is then set up through its own setup request
 # with a local owner, the owner signs in, and ZAP spiders and actively scans
@@ -10,7 +10,7 @@
 # seeded with the GET routes of UniFi Core's own router, and the signed-in
 # scan is kept away from the requests that sign out, change the owner,
 # reboot, power off, reset, update, restore or erase, so a scan cannot end its
-# own session or its server. judge.py holds each scanner's findings against
+# own session or its server. judge.py checks each scanner's findings against
 # accepted.tsv.
 #
 # tools/security/assess.sh IMAGE
@@ -145,7 +145,7 @@ cookies() {
         | grep -v '=$' | paste -sd ';' | sed 's/;/; /g'
 }
 # uos_ping: the HTTP status UniFi OS's /api/ping gives inside the container,
-# asked over https, since once set up UniFi OS sends http to https.
+# requested over https, since once set up UniFi OS sends http to https.
 uos_ping() { "$ENGINE" exec "$NAME" curl -sk -o /dev/null -w '%{http_code}' https://127.0.0.1/api/ping 2>/dev/null; }
 
 step "start"
@@ -176,7 +176,7 @@ until [[ $answer == 2?? ]] || ((waited >= 900)); do
     waited=$((waited + 15))
     answer=$(uos_ping)
 done
-result "$([[ $answer == 2?? ]] && echo PASS || echo FAIL)" "UniFi OS answers /api/ping" "HTTP ${answer:-none}"
+result "$([[ $answer == 2?? ]] && echo PASS || echo FAIL)" "UniFi OS replies to /api/ping" "HTTP ${answer:-none}"
 [[ $answer == 2?? ]] || exit 1
 
 step "routes"
@@ -196,7 +196,7 @@ for port in "${WEB_PORTS[@]}"; do
         SCANNED+=("http://$TARGET:$port")
     fi
 done
-result "$([[ ${#SCANNED[@]} -gt 0 ]] && echo PASS || echo FAIL)" "web ports answer" "${SCANNED[*]:-none}"
+result "$([[ ${#SCANNED[@]} -gt 0 ]] && echo PASS || echo FAIL)" "web ports reply" "${SCANNED[*]:-none}"
 
 for url in "${SCANNED[@]}"; do
     port=${url##*:}
@@ -217,7 +217,7 @@ done
 
 # zap <label> <from> <cookie> <csrf> <excluded path regex>...: ZAP's spider
 # and active scan of the web interface from <from>, after a request to each
-# seeded route; with a cookie, every request carries it and the CSRF token.
+# seeded route; with a cookie, every request sends it and the CSRF token.
 zap() {
     local label=$1 from=$2 cookie=$3 csrf=$4 path url
     shift 4
@@ -288,7 +288,7 @@ zap signed-in "$OWNER_IP" "$OWNER_COOKIE" "$CSRF" "${SIGNED_IN_EXCLUDED[@]}"
 answer=$(web "$OWNER_IP" -o /dev/null -w '%{http_code}' -H "Cookie: $OWNER_COOKIE" "https://$TARGET/api/users/self")
 result "$([[ $answer == 200 ]] && echo PASS || echo FAIL)" "the owner's session lasts the scans" "$answer"
 answer=$(uos_ping)
-result "$([[ $answer == 2?? ]] && echo PASS || echo FAIL)" "UniFi OS still answers after the scans" "HTTP ${answer:-none}"
+result "$([[ $answer == 2?? ]] && echo PASS || echo FAIL)" "UniFi OS still replies after the scans" "HTTP ${answer:-none}"
 
 step "findings"
 "$ENGINE" logs "$NAME" >"$REPORTS/container.log" 2>&1

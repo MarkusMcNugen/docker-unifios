@@ -1,5 +1,5 @@
 # docker-unifios: a container that installs Ubiquiti's UniFi OS Server from
-# Ubiquiti's own installer on its first start. The image holds only our
+# Ubiquiti's own installer on its first start. The image contains only our
 # static bootstrapper; no Ubiquiti code.
 
 FROM docker.io/library/rust:1.100.0-alpine3.24@sha256:8d0e82abfdf9a38071e07cabc5afba4ddbe077631a80e4e742a760c38beadc33 AS build
