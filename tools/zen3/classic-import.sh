@@ -9,8 +9,11 @@
 #             the USG from it, that setup is offered the backup, that the
 #             manager puts it where UniFi Core restores it from and lets
 #             appdata/import's copy go, and restores it as setup's Finish does;
-#   upload    the backup is uploaded during setup and restored as setup's
-#             Restore Backup screen restores it;
+#   upload    the UI account in UI_ACCOUNT_FILE signs in as setup signs one
+#             in, its UniFi Verify push approved within 600 s; the backup is
+#             uploaded during setup and restored as setup's Restore Backup
+#             screen restores it, setting up a console named unifios-test
+#             that stays in the account until it is removed there;
 #   settings  setup finishes without a backup, and its owner signs in, uploads
 #             the backup and restores it as UniFi OS's backup settings do.
 # Each route checks that the restore brings back the network and the USG and
@@ -26,7 +29,9 @@
 # usage: sh classic-import.sh SOURCE.tar.gz [TO] [ROUTE]
 # ENGINE is podman (default) or docker; WORK_BASE is the folder the work
 # folder is made in (default /data); CGROUP_MODE is podman (default) or
-# docker, as in first-boot.sh.
+# docker, as in first-boot.sh. UI_ACCOUNT_FILE, which ROUTE upload needs, is
+# a JSON object with the UI account's username and password; it is read by
+# path, never printed, and left for the caller to remove.
 set -u
 TARBALL=${1:?usage: sh classic-import.sh SOURCE.tar.gz [TO] [ROUTE]}
 TO=${2:-6.0.24}
@@ -42,6 +47,10 @@ FAILED=0
 
 case $ENGINE in podman | docker) ;; *) echo "ENGINE is podman or docker" >&2; exit 2 ;; esac
 case $ROUTE in import | upload | settings) ;; *) echo "ROUTE is import, upload or settings" >&2; exit 2 ;; esac
+if [ "$ROUTE" = upload ] && [ ! -r "${UI_ACCOUNT_FILE:-}" ]; then
+    echo "ROUTE upload needs UI_ACCOUNT_FILE, a readable JSON file with the UI account's username and password" >&2
+    exit 2
+fi
 [ -d "$WORK_BASE" ] || { echo "WORK_BASE $WORK_BASE is not a folder" >&2; exit 2; }
 
 cleanup() {
@@ -227,6 +236,94 @@ field() {
 flat() {
     printf '%s' "$1" | tr '\n' ' ' | cut -c1-400
 }
+# body TEXT: what uos printed, without its status line.
+body() {
+    printf '%s\n' "$1" | sed '$d'
+}
+# private FILE: writes standard input to FILE, readable by this user alone.
+private() {
+    (umask 077 && cat >"$1")
+}
+# value FILE KEYS: the value at KEYS, joined by dots, in the JSON object in
+# FILE: a string as it is, anything else as JSON, nothing when it is absent.
+value() {
+    python3 -I -c '
+import json, sys
+v = json.load(open(sys.argv[1]))
+for key in sys.argv[2].split("."):
+    v = v.get(key) if isinstance(v, dict) else None
+print("" if v is None else v if isinstance(v, str) else json.dumps(v))' "$1" "$2"
+}
+# uos_json PATH FILE [CURL ARGUMENT...]: posts the JSON in FILE to UniFi OS at
+# PATH as uos does, through a copy in the container removed straight after,
+# so nothing in FILE is on a command line; prints uos's answer.
+uos_json() {
+    path=$1
+    json=$2
+    shift 2
+    "$ENGINE" cp "$json" "$NAME:/tmp/body.json" >/dev/null 2>&1
+    uos "$path" "$@" -H 'Content-Type: application/json' --data @/tmp/body.json
+    "$ENGINE" exec "$NAME" rm -f /tmp/body.json
+}
+# sign_in_ui: signs in the UI account in UI_ACCOUNT_FILE as setup's sign-in
+# does, sending the account's UniFi Verify push when it asks for a second
+# factor and waiting up to 600 s for it to be approved, and keeps the account
+# UniFi OS answers with in WORK/sso-user.json. Returns 1, after a FAIL, when
+# the account is not signed in.
+sign_in_ui() {
+    label="setup signs in the UI account"
+    answer=$(uos_json /api/auth/login "$UI_ACCOUNT_FILE")
+    body "$answer" | private "$WORK/sign-in.json"
+    if [ "$(status "$answer")" = 200 ]; then
+        mv "$WORK/sign-in.json" "$WORK/sso-user.json"
+        result PASS "$label" "no second factor was asked for"
+        return 0
+    fi
+    code=$(value "$WORK/sign-in.json" code)
+    if [ "$code" != MFA_AUTH_REQUIRED ]; then
+        result FAIL "$label" "HTTP $(status "$answer"), code '$code'"
+        return 1
+    fi
+    methods=$(python3 -I -c 'import json, sys; print(" ".join(a.get("type", "?") for a in json.load(open(sys.argv[1]))["data"]["authenticators"]))' "$WORK/sign-in.json")
+    case " $methods " in
+        *" push "*) ;;
+        *) result FAIL "$label" "the account offers no UniFi Verify push, only: $methods"; return 1 ;;
+    esac
+    python3 -I -c 'import json, sys; print(json.dumps({"method": "push", "mfaCookie": json.load(open(sys.argv[1]))["data"]["mfaCookie"]}))' \
+        "$WORK/sign-in.json" | private "$WORK/push.json"
+    sent=$(uos_json /api/sso/login/mfa/send "$WORK/push.json")
+    case $(status "$sent") in
+        2??) ;;
+        *) result FAIL "$label" "the push was not sent: HTTP $(status "$sent")"; return 1 ;;
+    esac
+    # The answer to the push may carry a new mfaCookie, which the polling uses.
+    body "$sent" | private "$WORK/push-sent.json"
+    python3 -I -c '
+import json, sys
+cookie = json.load(open(sys.argv[1]))["data"]["mfaCookie"]
+text = open(sys.argv[2]).read().strip()
+if text:
+    cookie = json.loads(text).get("mfaCookie") or cookie
+print(json.dumps({"mfaCookie": cookie}))' "$WORK/sign-in.json" "$WORK/push-sent.json" | private "$WORK/poll.json"
+    echo "INFO approve the UI account's sign-in in UniFi Verify within 600 s"
+    start=$(date +%s)
+    while :; do
+        answer=$(uos_json /api/auth/login/poll "$WORK/poll.json")
+        waited=$(($(date +%s) - start))
+        case $(status "$answer") in
+            200) body "$answer" | private "$WORK/sso-user.json"; break ;;
+            202) ;;
+            *) result FAIL "$label" "the sign-in was refused or ended: HTTP $(status "$answer") after $waited s"; return 1 ;;
+        esac
+        if [ "$waited" -ge 600 ]; then
+            result FAIL "$label" "the push was not approved within 600 s"
+            return 1
+        fi
+        sleep 5
+    done
+    rm -f "$WORK/sign-in.json" "$WORK/push.json" "$WORK/push-sent.json" "$WORK/poll.json"
+    result PASS "$label" "the push was approved after about $waited s"
+}
 # upload [CURL ARGUMENT...]: uploads the 7.2.92 backup to UniFi OS under the
 # name UniFi Network gives a download; prints uos's answer.
 upload() {
@@ -291,19 +388,31 @@ restore_by_import() {
         https://127.0.0.1/api/backup/setup/restore/legacy-net-migration 2>&1)
 }
 
-# The restore is sent with the body setup's Restore Backup screen sends for an
-# application's backup, with a local owner in place of a UI account.
+# The UI account in UI_ACCOUNT_FILE signs in as setup signs one in; the backup
+# is uploaded with the account's id, as setup's Restore Backup screen uploads
+# it, and restored with the body that screen sends for an application's
+# backup, naming the console unifios-test.
 restore_by_upload() {
     id=""
-    if wait_log "starting UniFi OS Server $TO" 1800 && wait_ping 900; then
-        took "$(upload)" "setup's upload"
-    else
-        result FAIL "setup's upload takes the 7.2.92 backup as UniFi Network's" \
+    if ! wait_log "starting UniFi OS Server $TO" 1800 || ! wait_ping 900; then
+        result FAIL "setup signs in the UI account" \
             "UniFi OS did not answer after $waited s; $("$ENGINE" logs "$NAME" 2>&1 | grep -E '^unifios:' | tail -n 3 | tr '\n' ' ')"
+        return 0
     fi
+    sign_in_ui || return 0
+    csrf=$("$ENGINE" exec "$NAME" grep -i '^x-csrf-token:' /tmp/uos.headers 2>/dev/null | tail -n 1 | cut -d : -f 2 | tr -d ' \r')
+    took "$(upload -F "userId=$(value "$WORK/sso-user.json" uuid)" -H "X-CSRF-Token: $csrf")" "setup's upload"
     [ -n "$id" ] || return 0
-    restored=$(status "$(uos "/api/backup/setup/restore/$id" -H 'Content-Type: application/json' \
-        --data "{\"restoreSettings\":false,\"setupData\":{\"name\":\"unifios-test\",\"username\":\"owner\",\"password\":\"$owner_password\",\"timezone\":\"UTC\",\"optimizeNetwork\":false,\"sendDiagnostics\":false}}")")
+    python3 -I -c '
+import json, sys
+account = json.load(open(sys.argv[1]))
+user = json.load(open(sys.argv[2]))
+print(json.dumps({"ssoUser": user, "restoreSettings": False, "setupData": {
+    "ssoUser": user, "password": account["password"], "name": "unifios-test",
+    "timezone": "UTC", "optimizeNetwork": False, "sendDiagnostics": False}}))' \
+        "$UI_ACCOUNT_FILE" "$WORK/sso-user.json" | private "$WORK/restore.json"
+    restored=$(status "$(uos_json "/api/backup/setup/restore/$id" "$WORK/restore.json" -H "X-CSRF-Token: $csrf")")
+    rm -f "$WORK/restore.json" "$WORK/sso-user.json"
 }
 
 # Setup finishes with a local owner and nothing restored, with the body
@@ -371,13 +480,14 @@ elif [ "$ROUTE" = settings ]; then
     echo "INFO after the restore, the sign-in of the backup's own admin answers: $(login tester "$classic_password")"
 else
     # Sign-in after a restore during setup is reported, not judged: setup's
-    # new owner and the backup's own admin are each tried after 600 s and
-    # again after 1200 s.
-    owner_answer="" admin_answer="" waited=0
+    # new local owner, on the import route, and the backup's own admin are
+    # each tried after 600 s and again after 1200 s. On the upload route
+    # setup's owner is the UI account.
+    owner_answer="not tried: setup's owner is the UI account" admin_answer="" waited=0
     while [ "$waited" -lt 1200 ]; do
         sleep 600
         waited=$((waited + 600))
-        owner_answer=$(login owner "$owner_password")
+        [ "$ROUTE" = upload ] || owner_answer=$(login owner "$owner_password")
         admin_answer=$(login tester "$classic_password")
         case "$owner_answer $admin_answer" in *"HTTP 200"*) break ;; esac
     done

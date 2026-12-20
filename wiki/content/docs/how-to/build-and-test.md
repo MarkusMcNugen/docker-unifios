@@ -89,10 +89,12 @@ The test runs UniFi Network Application 7.2.92 on its own, from a community imag
 | `ROUTE` | Restores the backup |
 |---|---|
 | `import` (default) | through setup's import, from `appdata/import` |
-| `upload` | through setup's Restore Backup screen, uploaded |
+| `upload` | through setup's Restore Backup screen, uploaded, with a UI account as the owner |
 | `settings` | after setup, uploaded in UniFi OS's backup settings |
 
 Each route must bring back the network and the USG, which the manager must then record. The owner's sign-in after a restore is reported in INFO lines.
+
+Setup's upload takes a backup only from a signed-in UI account, so `upload` needs `UI_ACCOUNT_FILE`, a JSON file with the account's `username` and `password`. The test signs the account in as setup does and sends its UniFi Verify push, which must be approved within 600 s. The console it sets up, named unifios-test, stays in the account until it is removed there.
 
 ## Static checks
 
