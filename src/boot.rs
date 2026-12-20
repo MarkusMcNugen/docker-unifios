@@ -1190,12 +1190,8 @@ fn keep_devices(
     }
 }
 
-/// The appdata folder: UNIFIOS_APPDATA, or /unifios.
-pub fn appdata() -> Result<PathBuf> {
-    Ok(PathBuf::from(
-        setting("UNIFIOS_APPDATA")?.unwrap_or_else(|| "/unifios".to_string()),
-    ))
-}
+/// The appdata folder, the image's volume.
+pub const APPDATA: &str = "/unifios";
 
 const MANAGER_UNIT: &str = "/etc/systemd/system/unifios-manager.service";
 const MANAGER_WANTS: &str = "/etc/systemd/system/multi-user.target.wants/unifios-manager.service";
@@ -1204,7 +1200,7 @@ const MANAGER_WANTS: &str = "/etc/systemd/system/multi-user.target.wants/unifios
 /// it when UNIFIOS_MANAGER is false. The service is ordered after UniFi
 /// Network's database, so its stop, which reads Network's adopted devices once
 /// more, runs while the database still does.
-fn install_manager(appdata: &Path) -> Result<()> {
+fn install_manager() -> Result<()> {
     if !flag(MANAGER)? {
         remove_any(Path::new(MANAGER_WANTS))?;
         remove_any(Path::new(MANAGER_UNIT))?;
@@ -1213,7 +1209,6 @@ fn install_manager(appdata: &Path) -> Result<()> {
     }
     let mut environment = String::new();
     let settings = [
-        ("UNIFIOS_APPDATA", Some(appdata.display().to_string())),
         ("UOS_VERSION", setting("UOS_VERSION")?),
         ("UOS_INSTALLER_URL", setting("UOS_INSTALLER_URL")?),
         ("UNIFIOS_IMPORT_FILE", setting("UNIFIOS_IMPORT_FILE")?),
@@ -1297,7 +1292,7 @@ pub fn run() -> Result<Infallible> {
         ));
     }
 
-    let appdata = appdata()?;
+    let appdata = PathBuf::from(APPDATA);
     check_appdata_mode(&appdata)?;
     check_network_interface(Path::new(VIRTUAL_NET))?;
 
@@ -1386,7 +1381,7 @@ pub fn run() -> Result<Infallible> {
     let uuid = uos_uuid()?;
     set_machine_id(&machine_id(&uuid))?;
     guard_network()?;
-    install_manager(&appdata)?;
+    install_manager()?;
     install_relay()?;
     record_last_run(&last_run, &installed.version)?;
 

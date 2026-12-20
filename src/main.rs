@@ -157,13 +157,11 @@ fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let result = match args.first().map(String::as_str) {
         None | Some("boot") => boot::run().map(|never| match never {}),
-        Some("manager") => boot::appdata()
-            .and_then(manager::run)
-            .map(|never| match never {}),
-        Some("relay") => relay::run().map(|never| match never {}),
-        Some("record-devices") => {
-            boot::appdata().and_then(|appdata| devices::record_once(&appdata))
+        Some("manager") => {
+            manager::run(Path::new(boot::APPDATA).to_path_buf()).map(|never| match never {})
         }
+        Some("relay") => relay::run().map(|never| match never {}),
+        Some("record-devices") => devices::record_once(Path::new(boot::APPDATA)),
         Some("verify") => verify(&args[1..]),
         Some(other) => Err(Error::new(format!(
             "unknown command {other}; commands: boot, manager, relay, record-devices, verify"
