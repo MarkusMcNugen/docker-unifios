@@ -55,3 +55,9 @@ reason = "The random-number traits rand builds on."
 [[security_crate]]
 crate = "chacha20"
 reason = "The ChaCha stream cipher behind rand's secure generator."
+
+[[exception]]
+crate = "serde_json"
+version = "1.0.157"
+advisory = "RUSTSEC-2026-0650"
+reason = "Fixes RUSTSEC-2026-0650, a stack overflow while parsing a Value from untrusted input, and RUSTSEC-2026-0649, a RawValue taken from a Map without JSON validation. The image parses JSON from UniFi Core and from Ubiquiti's servers."
