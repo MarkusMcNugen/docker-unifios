@@ -10,7 +10,8 @@
 # that the build's tested Debian updates are installed at their versions,
 # the install's machine ID, UniFi OS's health, that the UOS Server Manager
 # connects to UniFi Core and keeps its state, that the discovery relay runs,
-# that a support file UniFi OS builds holds the manager's folder of the
+# that UniFi OS's services have no task limit below the container's pids
+# limit, that a support file UniFi OS builds holds the manager's folder of the
 # image's state and leaves no root-owned folder behind, the listening sockets, that from another container every listening tcp
 # port the firewall allows
 # answers and every other one is dropped, that UniFi OS sets up a local owner
@@ -416,6 +417,16 @@ print(" ".join(str(e.get("verdict") or e.get("error")) for e in json.load(open(s
     else
         result FAIL "every finding is accepted with its reason" "$(tail -n 1 "$SECURITY_REPORTS/judge.txt"); $SECURITY_REPORTS/judge.txt"
     fi
+fi
+
+# The container's pids limit is the only task limit: systemd's default share
+# of it, 15%, leaves UniFi Core no room for its support-file worker.
+tasks=$("$ENGINE" exec "$NAME" systemctl show -p DefaultTasksMax --value 2>&1)
+pids=$("$ENGINE" exec "$NAME" cat /sys/fs/cgroup/pids.max 2>&1)
+if [ "$tasks" = infinity ]; then
+    result PASS "UniFi OS's services have no task limit below the container's" "DefaultTasksMax=$tasks; container pids.max $pids"
+else
+    result FAIL "UniFi OS's services have no task limit below the container's" "DefaultTasksMax=$tasks; container pids.max $pids"
 fi
 
 # A support file built through setup's own request holds the manager's

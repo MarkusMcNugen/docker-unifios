@@ -1377,6 +1377,21 @@ fn install_relay() -> Result<()> {
     symlink(RELAY_UNIT, wants).context(|| format!("enable {RELAY_UNIT}"))
 }
 
+const TASKS_DROP_IN: &str = "/etc/systemd/system.conf.d/99-unifios-tasks.conf";
+
+/// Lifts systemd's default task limit for every service, leaving the
+/// container's pids limit as the only one. systemd's default is 15% of that
+/// limit, 307 under podman's 2048, where UniFi Core already runs 264 threads
+/// and its support-file worker cannot start its thread pool of 256.
+fn install_task_limit() -> Result<()> {
+    let drop_in = Path::new(TASKS_DROP_IN);
+    if let Some(parent) = drop_in.parent() {
+        fs::create_dir_all(parent).context(|| format!("create {}", parent.display()))?;
+    }
+    fs::write(drop_in, "[Manager]\nDefaultTasksMax=infinity\n")
+        .context(|| format!("write {TASKS_DROP_IN}"))
+}
+
 fn major_of(version: &str) -> Result<u32> {
     let major = version
         .split('.')
@@ -1504,6 +1519,7 @@ pub fn run() -> Result<Infallible> {
     record_settings()?;
     install_manager()?;
     install_relay()?;
+    install_task_limit()?;
     record_last_run(&last_run, &installed.version)?;
 
     let platform = catalog::platform()?;

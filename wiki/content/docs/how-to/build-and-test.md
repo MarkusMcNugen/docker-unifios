@@ -43,6 +43,7 @@ The test builds the image and starts it against Ubiquiti's real installer, on a 
 - the install's machine ID and UniFi OS's health;
 - that the UOS Server Manager connects to UniFi Core and keeps UniFi OS's state in the appdata volume, and that the discovery relay runs;
 - from a second container, that every listening tcp port the firewall allows answers and every other one is dropped;
+- that UniFi OS's services have no task limit below the container's pids limit;
 - that a support file built through setup's own request holds the manager's `unifios` folder with the image's state, settings and journal and no backup, and leaves no root-owned folder behind;
 - that UniFi OS sets up a local owner through its own setup request, and that the owner signs in;
 - a restart asked for in UniFi OS, which must end the container through the manager, and the start after it, which must not unpack again;
