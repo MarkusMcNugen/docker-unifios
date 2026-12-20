@@ -2,8 +2,8 @@
 # First-boot test of the docker-unifios image: build the image, check that an
 # appdata folder at mode 700 and a container without a virtual eth0
 # (--network none) are refused before anything changes, start it on
-# a test network of its own with NET_ADMIN, NET_RAW and appdata at
-# /unifios, its cgroup tree as CGROUP_MODE below sets up, wait for the
+# a test network of its own with NET_ADMIN, NET_RAW, --ulimit core=-1 and
+# appdata at /unifios, its cgroup tree as CGROUP_MODE below sets up, wait for the
 # unpack and for systemd, then check systemd's bounding set, that Debian's
 # daily apt timers are masked, that only sudo and D-Bus's helper keep
 # setuid or setgid bits while UniFi Network's account can still use sudo,
@@ -11,13 +11,15 @@
 # the install's machine ID, UniFi OS's health, that the UOS Server Manager
 # connects to UniFi Core and keeps its state, that the discovery relay runs,
 # that UniFi OS's services have no task limit below the container's pids
-# limit, that a support file UniFi OS builds holds the manager's folder of the
+# limit, that systemd starts without a core limit warning and every running
+# service has a core limit of 0, that a support file UniFi OS builds holds the manager's folder of the
 # image's state and leaves no root-owned folder behind, the listening sockets, that from another container every listening tcp
 # port the firewall allows
 # answers and every other one is dropped, that UniFi OS sets up a local owner
 # through its own setup request, a restart asked for in UniFi OS that the
 # manager must carry out by ending the container and that must not unpack
-# again, a recreate that must reuse the cached installer, keep the
+# again, a recreate with a hard core limit of 0, whose systemd must warn at
+# start, that must reuse the cached installer, keep the
 # machine ID and what the journal holds from before, and make a snakeoil key of its
 # own, unlike the first start's, a marker naming another build
 # that must clean the root, a tampered cached installer and a tampered
@@ -164,7 +166,7 @@ start() {
         set -- "$@" --add-host community.ui.com:127.0.0.1 --add-host community.svc.ui.com:127.0.0.1
     fi
     "$ENGINE" run -d --name "$NAME" --hostname unifios-test --network "$NET" "$@" --cap-add NET_ADMIN --cap-add NET_RAW \
-        -v "$WORK/appdata:/unifios" -e UOS_VERSION="$VERSION" \
+        --ulimit "core=${CORE_LIMIT:--1}" -v "$WORK/appdata:/unifios" -e UOS_VERSION="$VERSION" \
         -e UNIFIOS_ALLOW_DOWNGRADE="${ALLOW_DOWNGRADE:-}" -e UNIFIOS_DEBIAN_UPDATES="${DEBIAN_UPDATES:-}" \
         -e UNIFIOS_ALLOW_8443="${ALLOW_8443:-}" -e UNIFIOS_COLOR="${COLOR:-never}" "$TAG" >/dev/null
 }
@@ -429,6 +431,41 @@ else
     result FAIL "UniFi OS's services have no task limit below the container's" "DefaultTasksMax=$tasks; container pids.max $pids"
 fi
 
+# systemd as PID 1 raises its core limit to infinity at start and warns when
+# the container's hard limit is lower; --ulimit core=-1 lets the raise
+# succeed, and the image's DefaultLimitCORE=0 keeps every service at 0.
+case $("$ENGINE" logs "$NAME" 2>&1) in
+    *'Failed to set RLIMIT_CORE'*) result FAIL "systemd starts without a core limit warning" "the log holds 'Failed to set RLIMIT_CORE'" ;;
+    *) result PASS "systemd starts without a core limit warning" "started with --ulimit core=-1" ;;
+esac
+core_default=$("$ENGINE" exec "$NAME" systemctl show -p DefaultLimitCORE --value 2>&1)
+# Prints "checked N" and then each running service whose main process has a
+# core limit other than 0, as unit:soft/hard. The inner shell expands its own
+# variables.
+# shellcheck disable=SC2016
+core_services=$("$ENGINE" exec "$NAME" sh -c '
+checked=0
+for unit in $(systemctl list-units --type=service --state=running --no-legend --plain | while read -r u _; do echo "$u"; done); do
+    pid=$(systemctl show -p MainPID --value "$unit")
+    case $pid in "" | 0) continue ;; esac
+    checked=$((checked + 1))
+    while read -r a b c d soft hard _; do
+        if [ "$a $b $c $d" = "Max core file size" ] && [ "$soft $hard" != "0 0" ]; then
+            echo "$unit:$soft/$hard"
+        fi
+    done <"/proc/$pid/limits"
+done
+echo "checked $checked"' 2>&1)
+case $core_services in
+    "checked "*) core_open="" ;;
+    *) core_open=$core_services ;;
+esac
+if [ "$core_default" = 0 ] && [ -z "$core_open" ] && [ "${core_services#checked }" != 0 ]; then
+    result PASS "UniFi OS's services write no core dumps" "DefaultLimitCORE=$core_default; $core_services running services at core limit 0"
+else
+    result FAIL "UniFi OS's services write no core dumps" "DefaultLimitCORE=$core_default; $(printf '%s' "$core_services" | tr '\n' ' ')"
+fi
+
 # A support file built through setup's own request holds the manager's
 # folder: the image's state, the settings the start read and the services'
 # journal, and no backup. What the manager adds belongs to UniFi Core's user,
@@ -489,13 +526,21 @@ wait_systemd 900 || echo "INFO systemd after the restart: '$state' after $waited
     journalctl -b -o short-precise --no-pager -u systemd-journald -u systemd-journal-flush' 2>&1 | sed 's/^/INFO journal after the restart: /'
 
 remove_container
+# A hard core limit below infinity, as Unraid's Docker gives a container run
+# without --ulimit core=-1, has systemd warn at start.
+CORE_LIMIT=0:0
 start || { result FAIL "recreated container starts" "$ENGINE run failed"; exit 1; }
+CORE_LIMIT=
 if wait_log 'starting UniFi OS Server' 1800 && "$ENGINE" logs "$NAME" 2>&1 | grep -q 'using the cached installer'; then
     result PASS "a recreated container reuses the cached installer" "$("$ENGINE" logs "$NAME" 2>&1 | grep -E 'unpacked:' | tail -n 1)"
 else
     result FAIL "a recreated container reuses the cached installer" "$("$ENGINE" logs "$NAME" 2>&1 | grep -E '^unifios:' | tail -n 3 | tr '\n' ' ')"
 fi
 wait_systemd 900 || result FAIL "systemd reaches a final state after a recreate" "'$state' after $waited s"
+case $("$ENGINE" logs "$NAME" 2>&1) in
+    *'Failed to set RLIMIT_CORE'*) result PASS "under a hard core limit of 0, systemd warns at start" "the log holds 'Failed to set RLIMIT_CORE'" ;;
+    *) result FAIL "under a hard core limit of 0, systemd warns at start" "no 'Failed to set RLIMIT_CORE' line in the log" ;;
+esac
 if marker_kept; then
     result PASS "the persistent journal keeps what was logged before a recreate" "the first boot's marker line is there"
 else
@@ -766,7 +811,7 @@ start_on_ipvlan() {
         docker) set -- --cgroupns=private --cap-add SYS_ADMIN --tmpfs /run:exec --tmpfs /run/lock --tmpfs /tmp:exec ;;
     esac
     "$ENGINE" run -d --name "$NAME" --network "container:$NAME-ipvlan" "$@" --cap-add NET_ADMIN --cap-add NET_RAW \
-        -v "$WORK/appdata:/unifios" -e UOS_VERSION="$VERSION" -e UNIFIOS_ALLOW_DOWNGRADE="${ALLOW_DOWNGRADE:-}" \
+        --ulimit core=-1 -v "$WORK/appdata:/unifios" -e UOS_VERSION="$VERSION" -e UNIFIOS_ALLOW_DOWNGRADE="${ALLOW_DOWNGRADE:-}" \
         -e UNIFIOS_DEBIAN_UPDATES=none -e UNIFIOS_COLOR="${COLOR:-never}" "$TAG" >/dev/null
 }
 

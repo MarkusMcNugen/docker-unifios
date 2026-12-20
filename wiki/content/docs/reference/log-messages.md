@@ -152,6 +152,7 @@ With `UOS_VERSION=live` ([How To Choose A Version](../../how-to/choose-a-version
 |---|---|
 | `UNIFIOS_MANAGER is false, so the UOS Server Manager does not run` | its systemd service is removed from the container's root ([Environment Variables](../environment-variables/)) |
 | `starting UniFi OS Server <version> with <command>` | the last line; the bootstrapper becomes systemd |
+| `Failed to set RLIMIT_CORE: Operation not permitted` | systemd's own, as it starts in a container run without `--ulimit core=-1`: it cannot raise its core-dump limit to unlimited. UniFi OS starts as usual ([How To Run On Unraid](../../how-to/run-on-unraid/#extra-parameters)) |
 
 ## The image's services
 

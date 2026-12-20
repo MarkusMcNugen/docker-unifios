@@ -30,7 +30,7 @@ Every other variable is in [Environment Variables](../../reference/environment-v
 The template sets **Extra Parameters**, shown in the advanced view, to:
 
 ```text
---hostname=unifios --restart=unless-stopped --stop-timeout=120 --cgroupns=private --cap-add=SYS_ADMIN --cap-add=NET_ADMIN --cap-add=NET_RAW --tmpfs=/run:exec --tmpfs=/run/lock --tmpfs=/tmp:exec
+--hostname=unifios --restart=unless-stopped --stop-timeout=120 --ulimit=core=-1 --cgroupns=private --cap-add=SYS_ADMIN --cap-add=NET_ADMIN --cap-add=NET_RAW --tmpfs=/run:exec --tmpfs=/run/lock --tmpfs=/tmp:exec
 ```
 
 | Parameter | What it is for |
@@ -41,12 +41,13 @@ The template sets **Extra Parameters**, shown in the advanced view, to:
 | `--restart=unless-stopped` | an update, a restart or a reset asked for in UniFi OS ends the container, and this starts it again |
 | `--hostname=unifios` | a host name that stays the same when the container is recreated, where Docker's default is the container's ID |
 | `--stop-timeout=120` | two minutes for UniFi OS's databases to close when `docker stop` stops the container |
+| `--ulimit=core=-1` | lets systemd raise its core-dump limit as it starts, which it otherwise reports with `Failed to set RLIMIT_CORE: Operation not permitted`; the image keeps every service's limit at 0, so none writes a core dump |
 
 Leave **Privileged** off; the container does not need it.
 
 ## Stop timeouts
 
-Unraid stops containers with its own Docker container stop timeout, 10 seconds unless raised, in place of `--stop-timeout`, and force-stops any still running when it ends. Raise it to 120 seconds under **Settings > Docker**, in the advanced view, and raise the **Shutdown time-out** under **Settings > Disk Settings** past it, as Unraid's [Unclean shutdowns](https://docs.unraid.net/unraid-os/troubleshooting/common-issues/unclean-shutdowns/) page describes. What a stop that runs out of time can lose is in [How The Container Works](../../explanation/how-the-container-works/#a-stop-that-runs-out-of-time).
+Unraid stops containers with its own Docker container stop timeout, 10 s unless raised, in place of `--stop-timeout`, and force-stops any still running when it ends. Raise it to 120 s under **Settings > Docker**, in the advanced view, and raise the **Shutdown time-out** under **Settings > Disk Settings** past it, as Unraid's [Unclean shutdowns](https://docs.unraid.net/unraid-os/troubleshooting/common-issues/unclean-shutdowns/) page describes. What a stop that runs out of time can lose is in [How The Container Works](../../explanation/how-the-container-works/#a-stop-that-runs-out-of-time).
 
 ## On br0
 

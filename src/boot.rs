@@ -1378,6 +1378,7 @@ fn install_relay() -> Result<()> {
 }
 
 const TASKS_DROP_IN: &str = "/etc/systemd/system.conf.d/99-unifios-tasks.conf";
+const CORE_DROP_IN: &str = "/etc/systemd/system.conf.d/99-unifios-core.conf";
 
 /// Lifts systemd's default task limit for every service, leaving the
 /// container's pids limit as the only one. systemd's default is 15% of that
@@ -1390,6 +1391,19 @@ fn install_task_limit() -> Result<()> {
     }
     fs::write(drop_in, "[Manager]\nDefaultTasksMax=infinity\n")
         .context(|| format!("write {TASKS_DROP_IN}"))
+}
+
+/// Keeps every service's core limit at 0, so no service writes a core dump.
+/// systemd as PID 1 sets RLIMIT_CORE to infinity at start, which `--ulimit
+/// core=-1` lets it do in a container, and its services inherit that limit
+/// unless DefaultLimitCORE says otherwise.
+fn install_core_limit() -> Result<()> {
+    let drop_in = Path::new(CORE_DROP_IN);
+    if let Some(parent) = drop_in.parent() {
+        fs::create_dir_all(parent).context(|| format!("create {}", parent.display()))?;
+    }
+    fs::write(drop_in, "[Manager]\nDefaultLimitCORE=0\n")
+        .context(|| format!("write {CORE_DROP_IN}"))
 }
 
 fn major_of(version: &str) -> Result<u32> {
@@ -1520,6 +1534,7 @@ pub fn run() -> Result<Infallible> {
     install_manager()?;
     install_relay()?;
     install_task_limit()?;
+    install_core_limit()?;
     record_last_run(&last_run, &installed.version)?;
 
     let platform = catalog::platform()?;

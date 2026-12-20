@@ -27,7 +27,7 @@ The image holds no Ubiquiti code. UniFi OS runs under systemd with SYS_ADMIN dro
 ## Quick start
 
 ```bash
-docker run -d --name unifios --restart unless-stopped --stop-timeout 120 \
+docker run -d --name unifios --restart unless-stopped --stop-timeout 120 --ulimit core=-1 \
   --cgroupns=private --cap-add=SYS_ADMIN --cap-add=NET_ADMIN --cap-add=NET_RAW \
   --tmpfs /run:exec --tmpfs /run/lock --tmpfs /tmp:exec \
   -p 11443:443 -p 8080:8080 -p 3478:3478/udp -p 10001:10001/udp \
@@ -39,7 +39,7 @@ docker logs -f unifios
 
 The first start downloads UniFi OS Server, about 760 MB, checks it and unpacks it, which takes a few minutes; the log says when it starts UniFi OS. Then open `https://<host>:11443/` and set it up. `UOS_SYSTEM_IP` is the address devices inform at: this host's, since devices cannot reach the container's own address on Docker's bridge.
 
-`--stop-timeout 120` gives UniFi OS's databases time to close cleanly when the container stops.
+`--stop-timeout 120` gives UniFi OS's databases time to close cleanly when the container stops. `--ulimit core=-1` lets systemd raise its core-dump limit as it starts, which it otherwise reports with a warning; the image keeps UniFi OS's services from writing core dumps.
 
 ## Why this image
 
