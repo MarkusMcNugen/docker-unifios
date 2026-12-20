@@ -33,3 +33,14 @@ The discovery relay listens on udp 10002 and sends each datagram on to udp 10001
 ## Restarts and recreates
 
 A restart keeps the container's root: the start finds the build there, skips the download, the unpack and Debian's fixes, and starts UniFi OS. A recreated container starts from the image's empty root and unpacks again, from the cached installer, installs Debian's fixes again from `cache/debian`, then finds UniFi OS's data where it was in the appdata volume.
+
+## A stop that runs out of time
+
+When a stop passes its timeout, Docker sends SIGKILL, as `docker kill` does, and every process in the container ends at once with nothing shut down. Unraid stops containers with its own Docker Stop Timeout, 10 s unless it is raised under Settings > Docker, in place of `--stop-timeout`.
+
+The image's test kills a running install this way and checks that UniFi OS starts again on its data and that the owner signs in ([How To Build And Test](../../how-to/build-and-test/)). What such a stop can lose:
+
+- UniFi OS's own data is in PostgreSQL. Ubiquiti's settings let a commit return before PostgreSQL writes it to its log (`synchronous_commit` off) and write that log every 10 s (`wal_writer_delay`), so up to about the last 30 s of changes can be lost. PostgreSQL still recovers to a consistent state ([PostgreSQL](https://www.postgresql.org/docs/current/wal-async-commit.html)).
+- UniFi Network's data is in MongoDB 3.6 with the WiredTiger engine, which writes its journal to disk every 100 ms and replays it from the last checkpoint at the next start, so changes from the last 100 ms or so can be lost ([MongoDB](https://www.mongodb.com/docs/manual/core/journaling/)).
+- journald renames the journal file it was writing with a `.journal~` suffix and starts a new one ([systemd-journald](https://www.freedesktop.org/software/systemd/man/latest/systemd-journald.service.html)). The next start still shows what that file holds, but Ubiquiti's image deletes such files whenever journald starts, so they are gone after the start that follows.
+- The adopted-device record keeps the devices UniFi Network last reported, without the reading the UOS Server Manager takes as the container stops.
