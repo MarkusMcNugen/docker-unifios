@@ -29,7 +29,9 @@
 # with UNIFIOS_ALLOW_8443=true, must let tcp 8443 answer from another container,
 # and one with UNIFIOS_DEBIAN_UPDATES=latest that must install Debian's newest
 # fixes and still leave setuid bits only on sudo and D-Bus's helper, then a
-# reset asked for in UniFi OS, which the manager must record and carry out by
+# forced kill, after which UniFi OS must start again on its data with the
+# owner signing in, with what the journal kept of the killed run reported,
+# then a reset asked for in UniFi OS, which the manager must record and carry out by
 # ending the container, and which the next start must carry out by moving
 # UniFi OS's data into appdata/reset-<stamp>/ so that UniFi OS starts
 # without the owner set up before. Then a
@@ -634,6 +636,34 @@ case $setid in
     *) result FAIL "after Debian's newest fixes, only sudo and D-Bus's helper keep setuid or setgid bits" "${setid:-no answer}" ;;
 esac
 
+# A forced kill, as when a stop runs past its timeout: systemd and UniFi OS
+# get no shutdown. The next start must bring UniFi OS back on the same data,
+# with the owner set up before; what the journal kept of the killed run is
+# reported, not judged.
+"$ENGINE" exec "$NAME" logger -t unifios-test "forced kill marker $$" >/dev/null 2>&1
+"$ENGINE" kill -s KILL "$NAME" >/dev/null 2>&1
+killed=$("$ENGINE" inspect -f '{{.State.Running}}' "$NAME" 2>/dev/null)
+"$ENGINE" start "$NAME" >/dev/null 2>&1
+ping=""
+if wait_systemd 900; then
+    waited=0
+    while [ "$waited" -lt 900 ]; do
+        ping=$("$ENGINE" exec "$NAME" curl -sk -o /dev/null -w '%{http_code}' https://127.0.0.1/api/ping 2>/dev/null)
+        case $ping in 2??) break ;; esac
+        sleep 15
+        waited=$((waited + 15))
+    done
+fi
+signed_in=$("$ENGINE" exec "$NAME" curl -sk -m 60 -o /dev/null -w '%{http_code}' -H 'Content-Type: application/json' \
+    --data "{\"username\":\"tester\",\"password\":\"$owner_password\"}" https://127.0.0.1/api/auth/login 2>&1)
+case "$killed $ping $signed_in" in
+    "false 2"??" 200") result PASS "after a forced kill, UniFi OS starts again on its data and the owner signs in" \
+        "systemd $state; ping HTTP $ping; sign-in HTTP $signed_in" ;;
+    *) result FAIL "after a forced kill, UniFi OS starts again on its data and the owner signs in" \
+        "running after the kill: $killed; systemd '$state'; ping HTTP ${ping:-none}; sign-in HTTP $signed_in" ;;
+esac
+echo "INFO the journal after the forced kill holds $("$ENGINE" exec "$NAME" journalctl -t unifios-test --no-pager -q 2>/dev/null | grep -c "forced kill marker $$") of the 1 line written before it, and $("$ENGINE" exec "$NAME" sh -c 'ls /var/log/journal/*/ 2>/dev/null' | grep -c '~$') journal files set aside"
+
 # A reset asked for in UniFi OS: UniFi Core hands it to the manager, which
 # records it and ends the container; the next start moves UniFi OS's data
 # into appdata/reset-<stamp>/, and UniFi OS starts without the owner set up
@@ -668,7 +698,7 @@ else
 fi
 ping="" waited=0
 while [ "$waited" -lt 900 ]; do
-    ping=$("$ENGINE" exec "$NAME" curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1/api/ping 2>/dev/null)
+    ping=$("$ENGINE" exec "$NAME" curl -sk -o /dev/null -w '%{http_code}' https://127.0.0.1/api/ping 2>/dev/null)
     case $ping in 2??) break ;; esac
     sleep 15
     waited=$((waited + 15))
