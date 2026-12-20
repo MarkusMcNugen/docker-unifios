@@ -22,6 +22,7 @@ mod manager;
 mod oci;
 mod relay;
 mod rtnetlink;
+mod support;
 mod system;
 mod ucp4;
 mod unfzip;

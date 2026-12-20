@@ -29,6 +29,7 @@ use crate::devices;
 use crate::error::{Context, Error, Result};
 use crate::legacy;
 use crate::log;
+use crate::support;
 use crate::system::Mounts;
 use crate::ucp4::{self, Body, Decoder, Message};
 
@@ -40,7 +41,7 @@ const WEB_PORT: u16 = 443;
 /// UCP4's error code for a message it has no handler for.
 const UNSUPPORTED: u64 = 1002;
 /// The events whose latest body is kept in appdata as uos-<event>.json.
-const KEPT_EVENTS: [&str; 2] = ["systemState", "runnableStateChanged"];
+pub(crate) const KEPT_EVENTS: [&str; 2] = ["systemState", "runnableStateChanged"];
 
 /// Accepts exactly one certificate: UniFi Core's own, read from its config.
 #[derive(Debug)]
@@ -272,6 +273,17 @@ fn request_update(appdata: &Path, body: &Body) -> Result<()> {
     let Body::Json(entry) = body else {
         return Err(Error::new("the update request carries no firmware entry"));
     };
+    let (version, request) = update_request(entry)?;
+    write_json(&appdata.join(REQUESTED_BUILD), &request)?;
+    log(&format!(
+        "manager: UniFi OS asked for UniFi OS Server {version}; it is installed at the next start"
+    ));
+    Ok(())
+}
+
+/// The build a firmware entry from Ubiquiti's firmware API names: its version,
+/// and the request requested-build.json keeps for the next start.
+fn update_request(entry: &Value) -> Result<(String, Value)> {
     let number = |name: &str| {
         entry
             .get(name)
@@ -296,11 +308,7 @@ fn request_update(appdata: &Path, body: &Body) -> Result<()> {
         "sha256": text("/sha256_checksum")?,
         "size": number("file_size")?,
     });
-    write_json(&appdata.join(REQUESTED_BUILD), &request)?;
-    log(&format!(
-        "manager: UniFi OS asked for UniFi OS Server {version}; it is installed at the next start"
-    ));
-    Ok(())
+    Ok((version, request))
 }
 
 /// The answer to `action`, and what is left to do once it has gone out.
@@ -316,9 +324,18 @@ fn request(
         "resetToDefaults" => write_json(&appdata.join(RESET_REQUESTED), &json!({"requested": true}))
             .map(|()| (json!({}), Then::EndContainer))
             .map_err(|error| error.to_string()),
-        "firmwareUpdateToken" | "firmwareReleaseChannel" | "exportSupportData" => {
-            Ok((json!({}), Then::Continue))
-        }
+        "exportSupportData" => support_folder(body)
+            .and_then(|base| {
+                support::export(appdata, &base)?;
+                log(&format!(
+                    "manager: added the image's state and journal to the support file in {}",
+                    base.display()
+                ));
+                Ok(())
+            })
+            .map(|()| (json!({}), Then::Continue))
+            .map_err(|error| error.to_string()),
+        "firmwareUpdateToken" | "firmwareReleaseChannel" => Ok((json!({}), Then::Continue)),
         "getResources" => resources(appdata)
             .map(|value| (value, Then::Continue))
             .map_err(|error| error.to_string()),
@@ -334,6 +351,19 @@ fn request(
         "legacyNetBackup" => Ok((legacy_backup(appdata), Then::Continue)),
         other => Err(format!("{other} has no handler in this manager")),
     }
+}
+
+/// The folder UniFi Core names in its request for the supervisor's part of a
+/// support file.
+fn support_folder(body: &Body) -> Result<PathBuf> {
+    let Body::Json(value) = body else {
+        return Err(Error::new("the request carries no JSON body"));
+    };
+    value
+        .get("baseDir")
+        .and_then(Value::as_str)
+        .map(PathBuf::from)
+        .ok_or_else(|| Error::new(format!("the request names no baseDir: {value}")))
 }
 
 /// The answer to setup's request for the classic controller's backup:
@@ -584,6 +614,60 @@ mod tests {
         assert!(respond(&appdata, &finished).unwrap().is_none());
         assert_eq!(ask(), Body::Json(json!({"hasLegacyNet": false})));
         assert!(!appdata.join("uos-setupCompleted.json").exists());
+    }
+
+    #[test]
+    fn records_a_reset_and_ends_the_container_after_answering() {
+        let appdata = crate::scratch::folder("reset-request");
+        let request = Message {
+            header: json!({"id": "t1", "type": "request", "action": "resetToDefaults", "timestamp": 1}),
+            body: Body::Json(json!({"formatStorage": false})),
+        };
+        let (answer, then) = respond(&appdata, &request).unwrap().unwrap();
+        assert_eq!(answer.header["errorCode"], 0);
+        assert_eq!(then, Then::EndContainer);
+        let recorded: Value =
+            serde_json::from_slice(&fs::read(appdata.join(RESET_REQUESTED)).unwrap()).unwrap();
+        assert_eq!(recorded, json!({"requested": true}));
+    }
+
+    #[test]
+    fn keeps_the_build_a_firmware_entry_names() {
+        let url = "https://fw-download.ubnt.com/data/unifi-os-server/0000-linux-x64-6.0.25-00000000-0000-0000-0000-000000000000.25-x64";
+        let sha256 = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+        let entry = json!({
+            "version_major": 6,
+            "version_minor": 0,
+            "version_patch": 25,
+            "_links": {"data": {"href": url}},
+            "sha256_checksum": sha256,
+            "file_size": 912_345_678,
+        });
+        let (version, request) = update_request(&entry).unwrap();
+        assert_eq!(version, "6.0.25");
+        assert_eq!(
+            request,
+            json!({"version": "6.0.25", "url": url, "sha256": sha256, "size": 912_345_678})
+        );
+        assert!(update_request(&json!({"version_major": 6})).is_err());
+    }
+
+    #[test]
+    fn refuses_a_support_data_request_that_names_no_folder() {
+        let request = Message {
+            header: json!({"id": "s1", "type": "request", "action": "exportSupportData", "timestamp": 1}),
+            body: Body::Json(json!({})),
+        };
+        let (answer, then) = respond(Path::new("/nonexistent"), &request)
+            .unwrap()
+            .unwrap();
+        assert_eq!(answer.header["id"], "s1");
+        assert_ne!(answer.header["errorCode"], 0);
+        assert_eq!(then, Then::Continue);
+        assert_eq!(
+            support_folder(&Body::Json(json!({"baseDir": "/srv/support-1"}))).unwrap(),
+            PathBuf::from("/srv/support-1")
+        );
     }
 
     #[test]

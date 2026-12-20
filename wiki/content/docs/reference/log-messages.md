@@ -150,4 +150,6 @@ The UOS Server Manager and the discovery relay write to the journal inside the c
 | `manager: setup finished without importing <path>, so it is removed` | |
 | `manager: legacyNetBackup: <reason>` | setup could not have the backup, and shows Failed to import UniFi Network |
 | `manager: hasLegacyNet: <reason>`, `manager: setupCompleted: <reason>` | |
+| `manager: added the image's state and journal to the support file in <path>` | UniFi OS built a support file, and the manager added its `unifios` folder ([How The Container Works](../../explanation/how-the-container-works/#while-it-runs)) |
+| `manager: exportSupportData: <reason>` | what the manager could not add; the support file holds UniFi OS's own data and every file the manager could add |
 | `relay: device discovery arriving on udp 10002 goes on to 127.255.255.255:10001` | the relay is listening |

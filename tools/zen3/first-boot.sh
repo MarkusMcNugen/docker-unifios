@@ -10,7 +10,8 @@
 # that the build's tested Debian updates are installed at their versions,
 # the install's machine ID, UniFi OS's health, that the UOS Server Manager
 # connects to UniFi Core and keeps its state, that the discovery relay runs,
-# the listening sockets, that from another container every listening tcp
+# that a support file UniFi OS builds holds the manager's folder of the
+# image's state and leaves no root-owned folder behind, the listening sockets, that from another container every listening tcp
 # port the firewall allows
 # answers and every other one is dropped, that UniFi OS sets up a local owner
 # through its own setup request, a restart asked for in UniFi OS that the
@@ -27,7 +28,11 @@
 # with UNIFIOS_DEBIAN_UPDATES=none that must install no Debian update and,
 # with UNIFIOS_ALLOW_8443=true, must let tcp 8443 answer from another container,
 # and one with UNIFIOS_DEBIAN_UPDATES=latest that must install Debian's newest
-# fixes and still leave setuid bits only on sudo and D-Bus's helper. Last, a
+# fixes and still leave setuid bits only on sudo and D-Bus's helper, then a
+# reset asked for in UniFi OS, which the manager must record and carry out by
+# ending the container, and which the next start must carry out by moving
+# UniFi OS's data into appdata/reset-<stamp>/ so that UniFi OS starts
+# without the owner set up before. Last, a
 # start in a helper's network namespace that holds an ipvlan interface, with
 # UNIFIOS_COLOR=always, that must add tc's ct action to its ingress and write
 # the banner and its lines in color; two short starts with UNIFIOS_COLOR=auto
@@ -401,6 +406,32 @@ print(" ".join(str(e.get("verdict") or e.get("error")) for e in json.load(open(s
     fi
 fi
 
+# A support file built through setup's own request holds the manager's
+# folder: the image's state, the settings the start read and the services'
+# journal, and no backup. What the manager adds belongs to UniFi Core's user,
+# so no root-owned unifios folder stays in a support folder.
+fetched=$("$ENGINE" exec "$NAME" curl -sk -m 600 -o /tmp/support.tgz -w '%{http_code}' \
+    https://127.0.0.1/api/setup/support/generate 2>&1)
+support=$("$ENGINE" exec "$NAME" tar -tzf /tmp/support.tgz 2>&1)
+added=$(printf '%s\n' "$support" | grep -E '(^|/)unifios/[^/]+$' | sed 's|.*unifios/||' | sort | tr '\n' ' ')
+missing=""
+for name in installed.json portmap.json settings.json last-run.json journal.txt; do
+    printf '%s\n' "$support" | grep -q -E "(^|/)unifios/$name\$" || missing="$missing $name"
+done
+if [ "$fetched" = 200 ] && [ -z "$missing" ] && ! printf '%s\n' "$support" | grep -q -E '(^|/)unifios/.*\.(zip|unf)$'; then
+    result PASS "a support file holds the image's state, settings and journal" "$added"
+else
+    result FAIL "a support file holds the image's state, settings and journal" \
+        "HTTP $fetched; missing:${missing:- none}; unifios/ holds: ${added:-nothing}; $("$ENGINE" exec "$NAME" journalctl -u unifios-manager --no-pager -q 2>&1 | grep -i support | tail -n 2 | tr '\n' ' ')"
+fi
+left=$("$ENGINE" exec "$NAME" find / \( -path /proc -o -path /sys \) -prune -o \
+    -type d -name unifios -path '*support-*' -user root -print 2>/dev/null)
+if [ -z "$left" ]; then
+    result PASS "no root-owned unifios folder stays in a support folder" "UniFi Core's own user can remove what the manager added"
+else
+    result FAIL "no root-owned unifios folder stays in a support folder" "$(printf '%s' "$left" | tr '\n' ' ')"
+fi
+
 # A local owner through UniFi OS's own setup request, signed in, then a
 # restart asked for in UniFi OS, which UniFi Core hands to the manager.
 owner_password="Aa1-$(openssl rand -hex 16)"
@@ -595,6 +626,52 @@ case $setid in
     "/usr/bin/sudo /usr/lib/dbus-1.0/dbus-daemon-launch-helper ")
         result PASS "after Debian's newest fixes, only sudo and D-Bus's helper keep setuid or setgid bits" "$setid" ;;
     *) result FAIL "after Debian's newest fixes, only sudo and D-Bus's helper keep setuid or setgid bits" "${setid:-no answer}" ;;
+esac
+
+# A reset asked for in UniFi OS: UniFi Core hands it to the manager, which
+# records it and ends the container; the next start moves UniFi OS's data
+# into appdata/reset-<stamp>/, and UniFi OS starts without the owner set up
+# before.
+login=$("$ENGINE" exec "$NAME" curl -sk -m 60 -c /tmp/unifios-test.jar -D - -o /dev/null -H 'Content-Type: application/json' \
+    --data "{\"username\":\"tester\",\"password\":\"$owner_password\"}" https://127.0.0.1/api/auth/login 2>&1)
+csrf=$(printf '%s\n' "$login" | tr -d '\r' | sed -n 's/^[Xx]-[Cc][Ss][Rr][Ff]-[Tt][Oo][Kk][Ee][Nn]: *//p' | tail -n 1)
+asked=$("$ENGINE" exec "$NAME" curl -sk -m 60 -b /tmp/unifios-test.jar -o /dev/null -w '%{http_code}' \
+    -H "X-CSRF-Token: $csrf" -H 'Content-Type: application/json' --data '{}' https://127.0.0.1/api/system/reset 2>&1)
+waited=0
+while [ "$waited" -lt 180 ] && [ "$("$ENGINE" inspect -f '{{.State.Running}}' "$NAME" 2>/dev/null)" = true ]; do
+    sleep 5
+    waited=$((waited + 5))
+done
+if [ "$("$ENGINE" inspect -f '{{.State.Running}}' "$NAME" 2>/dev/null)" != true ] \
+    && as_owner test -s "$WORK/appdata/reset-requested.json"; then
+    result PASS "a reset from UniFi OS ends the container through the manager, which records it" \
+        "HTTP $asked, ended after about $waited s"
+else
+    result FAIL "a reset from UniFi OS ends the container through the manager, which records it" \
+        "HTTP $asked, signed in: ${csrf:+yes}; $("$ENGINE" exec "$NAME" journalctl -u unifios-manager --no-pager -q 2>&1 | tail -n 2 | tr '\n' ' ')"
+fi
+"$ENGINE" start "$NAME" >/dev/null 2>&1
+if wait_log 'reset as UniFi OS asked: moved [1-9][0-9]* folders and files to /unifios/reset-' 600 \
+    && ! as_owner test -e "$WORK/appdata/reset-requested.json"; then
+    moved=$(as_owner find "$WORK/appdata" -mindepth 2 -maxdepth 2 -path "$WORK/appdata/reset-*" 2>/dev/null | wc -l)
+    result PASS "the next start moves UniFi OS's data aside into appdata/reset-<stamp>" \
+        "$("$ENGINE" logs "$NAME" 2>&1 | grep 'reset as UniFi OS asked' | tail -n 1); $moved entries kept there"
+else
+    result FAIL "the next start moves UniFi OS's data aside into appdata/reset-<stamp>" \
+        "$("$ENGINE" logs "$NAME" 2>&1 | grep -E '^unifios:' | tail -n 3 | tr '\n' ' ')"
+fi
+ping="" waited=0
+while [ "$waited" -lt 900 ]; do
+    ping=$("$ENGINE" exec "$NAME" curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1/api/ping 2>/dev/null)
+    case $ping in 2??) break ;; esac
+    sleep 15
+    waited=$((waited + 15))
+done
+old_owner=$("$ENGINE" exec "$NAME" curl -sk -m 60 -o /dev/null -w '%{http_code}' -H 'Content-Type: application/json' \
+    --data "{\"username\":\"tester\",\"password\":\"$owner_password\"}" https://127.0.0.1/api/auth/login 2>&1)
+case "$ping $old_owner" in
+    2??\ 4??) result PASS "UniFi OS starts fresh after the reset" "ping HTTP $ping; the owner set up before is refused with HTTP $old_owner" ;;
+    *) result FAIL "UniFi OS starts fresh after the reset" "ping HTTP ${ping:-none} after $waited s; the owner set up before answers HTTP $old_owner" ;;
 esac
 
 # The firewall on an ipvlan interface. A helper container on the test network

@@ -44,11 +44,73 @@ struct Installed {
 /// A setting from the environment; empty counts as unset.
 fn setting(name: &str) -> Result<Option<String>> {
     match std::env::var(name) {
-        Ok(value) if value.trim().is_empty() => Ok(None),
-        Ok(value) => Ok(Some(value.trim().to_string())),
+        Ok(value) => Ok(given(&value)),
         Err(std::env::VarError::NotPresent) => Ok(None),
         Err(error) => Err(Error::new(format!("{name}: {error}"))),
     }
+}
+
+/// A setting's value as the start takes it: without the spaces around it,
+/// and None when nothing is left.
+fn given(value: &str) -> Option<String> {
+    let value = value.trim();
+    (!value.is_empty()).then(|| value.to_string())
+}
+
+/// Every variable the start reads. settings.json in STATE_DIR records the
+/// values of those set, for a support file.
+pub(crate) const VARIABLES: [&str; 15] = [
+    "UOS_VERSION",
+    "UOS_SYSTEM_IP",
+    "UNIFIOS_ALLOW_8443",
+    "UNIFIOS_FIREWALL",
+    "UNIFIOS_ALLOW_DOWNGRADE",
+    "UNIFIOS_ALLOW_DEVICE_LOSS",
+    "UNIFIOS_IMPORT_FILE",
+    "UNIFIOS_MANAGER",
+    "UNIFIOS_DEBIAN_UPDATES",
+    "UNIFIOS_COLOR",
+    "NO_COLOR",
+    "UOS_INSTALLER_URL",
+    "UOS_INSTALLER_SHA256",
+    "UOS_INSTALLER_SIZE",
+    "UOS_UUID",
+];
+
+/// The settings a start read, as settings.json in STATE_DIR keeps them.
+#[derive(Debug, Serialize, PartialEq)]
+struct Settings {
+    /// Each variable in VARIABLES that is set, with its value as given.
+    read: BTreeMap<String, String>,
+    /// The names of other UOS_ and UNIFIOS_ variables that are set; their
+    /// values are left out.
+    other: BTreeSet<String>,
+}
+
+/// The settings in `environment`.
+fn settings(environment: impl IntoIterator<Item = (OsString, OsString)>) -> Settings {
+    let mut read = BTreeMap::new();
+    let mut other = BTreeSet::new();
+    for (name, value) in environment {
+        let name = name.to_string_lossy().into_owned();
+        if VARIABLES.contains(&name.as_str()) {
+            if let Some(value) = given(&value.to_string_lossy()) {
+                read.insert(name, value);
+            }
+        } else if name.starts_with("UOS_") || name.starts_with("UNIFIOS_") {
+            other.insert(name);
+        }
+    }
+    Settings { read, other }
+}
+
+/// Writes the settings this start read to settings.json in STATE_DIR.
+fn record_settings() -> Result<()> {
+    let bytes = serde_json::to_vec_pretty(&settings(std::env::vars_os()))
+        .context(|| "write settings.json".to_string())?;
+    fs::create_dir_all(STATE_DIR).context(|| format!("create {STATE_DIR}"))?;
+    fs::write(Path::new(STATE_DIR).join("settings.json"), bytes)
+        .context(|| "write settings.json".to_string())
 }
 
 /// The true-or-false settings, each with its default.
@@ -821,7 +883,7 @@ struct LastRun {
 /// Where the build that last ran on the persistent data is recorded: the
 /// appdata volume, or /data when that is a volume of its own and the
 /// appdata folder is not.
-fn last_run_path(appdata: &Path, mounts: &Mounts) -> PathBuf {
+pub(crate) fn last_run_path(appdata: &Path, mounts: &Mounts) -> PathBuf {
     if mounts.is_mount_point(appdata) {
         appdata.join("last-run.json")
     } else {
@@ -1381,6 +1443,7 @@ pub fn run() -> Result<Infallible> {
     let uuid = uos_uuid()?;
     set_machine_id(&machine_id(&uuid))?;
     guard_network()?;
+    record_settings()?;
     install_manager()?;
     install_relay()?;
     record_last_run(&last_run, &installed.version)?;
@@ -1420,6 +1483,45 @@ pub fn run() -> Result<Infallible> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn records_the_settings_read_and_only_the_names_of_other_variables() {
+        let environment = [
+            ("UOS_VERSION", " 6.0.24 "),
+            ("UNIFIOS_FIREWALL", "  "),
+            ("NO_COLOR", "1"),
+            ("UNIFIOS_FIREWAL", "false"),
+            ("UOS_SOMETHING_ELSE", "not recorded"),
+            ("PATH", "/usr/bin"),
+        ]
+        .map(|(name, value)| (OsString::from(name), OsString::from(value)));
+        assert_eq!(
+            settings(environment),
+            Settings {
+                read: BTreeMap::from([
+                    ("NO_COLOR".to_string(), "1".to_string()),
+                    ("UOS_VERSION".to_string(), "6.0.24".to_string()),
+                ]),
+                other: BTreeSet::from([
+                    "UNIFIOS_FIREWAL".to_string(),
+                    "UOS_SOMETHING_ELSE".to_string(),
+                ]),
+            }
+        );
+    }
+
+    #[test]
+    fn the_environment_variables_page_lists_every_variable_the_start_reads() {
+        let page = include_str!("../wiki/content/docs/reference/environment-variables.md");
+        let listed: BTreeSet<&str> = page
+            .lines()
+            .filter_map(|line| line.strip_prefix("| `"))
+            .filter_map(|rest| rest.split_once('`'))
+            .map(|(name, _)| name)
+            .collect();
+        let read: BTreeSet<&str> = VARIABLES.into_iter().collect();
+        assert_eq!(listed, read);
+    }
 
     #[test]
     fn reads_the_version_in_an_installer_name() {
@@ -1735,6 +1837,78 @@ mod tests {
         old.version = "5.1.42".to_string();
         assert!(check_bundled_network(&silent, &old, Some(&limit), false).is_ok());
         fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn moves_the_data_aside_for_a_reset_and_keeps_the_cache_imports_and_earlier_resets() {
+        let appdata = crate::scratch::folder("reset");
+        let mountinfo = format!("1 0 0:1 / {} rw - ext4 /dev/sda1 rw\n", appdata.display());
+        let mounts = Mounts::parse(&mountinfo).unwrap();
+        for folder in [
+            "data",
+            "persistent",
+            "cache",
+            "import",
+            "reset-19700101-000000",
+        ] {
+            fs::create_dir_all(appdata.join(folder)).unwrap();
+        }
+        fs::write(appdata.join("last-run.json"), "{}").unwrap();
+        let names = |dir: &Path| {
+            let mut names: Vec<String> = fs::read_dir(dir)
+                .unwrap()
+                .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+                .collect();
+            names.sort();
+            names
+        };
+        apply_reset(&appdata, &mounts).unwrap();
+        assert_eq!(names(&appdata).len(), 6);
+
+        fs::write(
+            appdata.join(manager::RESET_REQUESTED),
+            "{\"requested\":true}",
+        )
+        .unwrap();
+        apply_reset(&appdata, &mounts).unwrap();
+        let left = names(&appdata);
+        assert_eq!(left.len(), 4);
+        assert_eq!(left[..3], ["cache", "import", "reset-19700101-000000"]);
+        assert_eq!(
+            names(&appdata.join(&left[3])),
+            ["data", "last-run.json", "persistent"]
+        );
+    }
+
+    #[test]
+    fn takes_an_update_request_newer_than_the_channel_and_drops_one_it_has_caught_up_with() {
+        let appdata = crate::scratch::folder("take-update");
+        let request = appdata.join(manager::REQUESTED_BUILD);
+        let ask = |build: &Build| {
+            serde_json::to_vec(&serde_json::json!({
+                "version": build.version,
+                "url": build.url,
+                "sha256": build.sha256,
+                "size": build.size,
+            }))
+            .unwrap()
+        };
+        let newer = catalog::listed("6.0.24").unwrap().unwrap();
+        let stable = catalog::listed("5.1.42").unwrap().unwrap();
+
+        fs::write(&request, ask(&newer)).unwrap();
+        let mut build = stable.clone();
+        assert!(use_requested_build(&appdata, &mut build).unwrap());
+        assert_eq!(build.version, "6.0.24");
+        assert_eq!(build.sha256, newer.sha256);
+        assert_eq!(build.network, newer.network);
+        assert!(request.exists());
+
+        fs::write(&request, ask(&stable)).unwrap();
+        let mut build = newer.clone();
+        assert!(!use_requested_build(&appdata, &mut build).unwrap());
+        assert_eq!(build.version, "6.0.24");
+        assert!(!request.exists());
     }
 
     #[test]
