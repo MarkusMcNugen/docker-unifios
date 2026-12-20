@@ -666,6 +666,7 @@ fn renew_snakeoil() -> Result<()> {
     let outcome = Command::new("make-ssl-cert")
         .args(["generate-default-snakeoil", "--force-overwrite"])
         .env("PATH", debian::SYSTEM_PATH)
+        .env("DEBIAN_FRONTEND", "noninteractive")
         .status();
     match outcome {
         Ok(status) if status.success() => {

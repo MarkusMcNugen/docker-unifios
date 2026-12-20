@@ -16,7 +16,7 @@ Install **unifios** from Community Apps. Its template fills in the settings belo
 | Port 3478, UDP | `3478` |
 | Port 10001, UDP | `10001` |
 | Path `/unifios` | `/mnt/user/appdata/unifios` |
-| Variable `UOS_SYSTEM_IP` | this server's address |
+| Variable `UOS_SYSTEM_IP` | This server's address |
 | Variable `UOS_VERSION` | `latest` |
 
 Set `UOS_SYSTEM_IP` to this server's address. UniFi Network tells devices to inform there, and on the bridge they cannot reach the container's own address. Keep port 8080 at 8080 on the host, since devices are told to inform at port 8080. Unraid's own web interface takes 443, so UniFi OS's is published on 11443.
@@ -35,13 +35,13 @@ The template sets **Extra Parameters**, shown in the advanced view, to:
 
 | Parameter | What it is for |
 |---|---|
-| `--cgroupns=private`, `--cap-add=SYS_ADMIN` | a cgroup tree of the container's own, which the start makes writable for systemd before it drops SYS_ADMIN ([How The Container Works](../../explanation/how-the-container-works/#a-start-step-by-step)) |
-| `--cap-add=NET_ADMIN`, `--cap-add=NET_RAW` | capabilities UniFi OS keeps; NET_ADMIN also lets the start write the firewall ([Security Model](../../explanation/security-model/)) |
-| `--tmpfs` | `/run`, `/run/lock` and `/tmp` in memory, as Podman mounts them for a container that runs systemd |
-| `--restart=unless-stopped` | an update, a restart or a reset asked for in UniFi OS ends the container, and this starts it again |
-| `--hostname=unifios` | a host name that stays the same when the container is recreated, where Docker's default is the container's ID |
-| `--stop-timeout=120` | two minutes for UniFi OS's databases to close when `docker stop` stops the container |
-| `--ulimit=core=-1` | lets systemd raise its core-dump limit as it starts, which it otherwise reports with `Failed to set RLIMIT_CORE: Operation not permitted`; the image keeps every service's limit at 0, so none writes a core dump |
+| `--cgroupns=private`, `--cap-add=SYS_ADMIN` | A cgroup tree of the container's own, which the start makes writable for systemd before it drops SYS_ADMIN ([How The Container Works](../../explanation/how-the-container-works/#a-start-step-by-step)). |
+| `--cap-add=NET_ADMIN`, `--cap-add=NET_RAW` | Capabilities UniFi OS keeps; NET_ADMIN also lets the start write the firewall ([Security Model](../../explanation/security-model/)). |
+| `--tmpfs` | Memory-backed `/run`, `/run/lock` and `/tmp`, as Podman mounts them for a container that runs systemd. |
+| `--restart=unless-stopped` | An update, a restart or a reset asked for in UniFi OS ends the container, and this starts it again. |
+| `--hostname=unifios` | A host name that stays the same when the container is recreated, where Docker's default is the container's ID. |
+| `--stop-timeout=120` | Two minutes for UniFi OS's databases to close when `docker stop` stops the container. |
+| `--ulimit=core=-1` | Lets systemd raise its core-dump limit as it starts, which it otherwise reports with `Failed to set RLIMIT_CORE: Operation not permitted`; the image keeps every service's limit at 0, so none writes a core dump. |
 
 Leave **Privileged** off; the container does not need it.
 
@@ -55,4 +55,4 @@ On a custom network such as br0, the container has an address of its own on your
 
 ## Moving from the classic controller
 
-Before the first start, put a backup of the classic UniFi Network application, a `.unf` file, in `/mnt/user/appdata/unifios/import`. UniFi OS's setup offers to restore it. While the backup holds an adopted USG, or another gateway UniFi Network 11 no longer supports, the start installs a build that keeps it ([How To Choose A Version](../choose-a-version/#keep-a-usg-supported)).
+Before the first start, put a backup of the classic UniFi Network application, a `.unf` file, in `/mnt/user/appdata/unifios/import`. While the backup holds an adopted USG, or another gateway UniFi Network 11 no longer supports, the start installs a build that keeps it ([How To Choose A Version](../choose-a-version/#keep-a-usg-supported)). When you sign in to a UI account during setup, setup offers to restore the backup; with a local account, restore it after setup instead ([How To Move From The Classic Controller](../move-from-the-classic-controller/)).

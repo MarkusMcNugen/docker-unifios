@@ -18,7 +18,7 @@ The image holds no Ubiquiti code. UniFi OS runs under systemd with SYS_ADMIN dro
 - An nftables firewall inside the container lets in the ports Ubiquiti's installer publishes, the web interface and device discovery, and drops the rest. Host networking, which UniFi OS cannot run on, is refused at start.
 - A 5.x install asked for a 6.x build has UniFi Network's data moved to where 6.x keeps it, as Ubiquiti's installer does.
 - While a USG or another gateway UniFi Network 11 no longer supports is adopted, UniFi Network stays below 11; an exact build that would drop it is refused unless `UNIFIOS_ALLOW_DEVICE_LOSS=true`.
-- A UniFi Network backup put in the appdata volume's `import` folder before the first start is offered to UniFi OS setup, which restores it.
+- A UniFi Network backup put in the appdata volume's `import` folder before the first start is offered to UniFi OS setup signed in to a UI account, which restores it; with a local account, UniFi OS's backups restore it after setup.
 - systemd runs without SYS_ADMIN, which the start uses once to make the container's cgroup tree writable. Only sudo and D-Bus's helper keep setuid bits, and Debian's daily apt timers are masked.
 - One appdata folder holds UniFi OS's data and the installer cache, across restarts, recreates and updates. Each install has a machine ID of its own.
 - An older build is refused over data a newer one has run on, unless `UNIFIOS_ALLOW_DOWNGRADE=true`.
@@ -67,7 +67,7 @@ Ubiquiti ships UniFi OS Server as an installer that runs the system under Podman
 | `UNIFIOS_FIREWALL` | `true` | `false` starts UniFi OS without the firewall |
 | `UNIFIOS_ALLOW_DOWNGRADE` | `false` | `true` installs an older build over data a newer one has run on |
 | `UNIFIOS_ALLOW_DEVICE_LOSS` | `false` | `true` installs a build whose UniFi Network no longer supports an adopted device, such as a USG |
-| `UNIFIOS_IMPORT_FILE` | | a UniFi Network backup elsewhere than `/unifios/import`, which each start reads and setup offers to restore |
+| `UNIFIOS_IMPORT_FILE` | | A UniFi Network backup elsewhere than `/unifios/import`, which each start reads and setup signed in to a UI account offers to restore. |
 | `UNIFIOS_MANAGER` | `true` | `false` leaves out the UOS Server Manager, which carries out updates, resets and restarts asked for in UniFi OS, offers setup the backup, keeps the adopted-device record and adds the image's state to support files |
 | `UNIFIOS_DEBIAN_UPDATES` | `tested` | `none` keeps Ubiquiti's packages; `latest` installs Debian's newest fixes at each start |
 | `UNIFIOS_COLOR` | `always` | the start's banner and log lines in color; `auto` only with a terminal, `never` plain, as `NO_COLOR` also asks |

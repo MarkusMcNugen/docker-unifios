@@ -4,7 +4,8 @@
 # (--network none) are refused before anything changes, start it on
 # a test network of its own with NET_ADMIN, NET_RAW, --ulimit core=-1 and
 # appdata at /unifios, its cgroup tree as CGROUP_MODE below sets up, wait for the
-# unpack and for systemd, then check systemd's bounding set, that Debian's
+# unpack and for systemd, then check that the unpack made the snakeoil key
+# without debconf frontend lines in the log, systemd's bounding set, that Debian's
 # daily apt timers are masked, that only sudo and D-Bus's helper keep
 # setuid or setgid bits while UniFi Network's account can still use sudo,
 # that the build's tested Debian updates are installed at their versions,
@@ -227,6 +228,16 @@ else
     exit 1
 fi
 "$ENGINE" logs "$NAME" 2>&1 | grep -E '^unifios:' | grep -v 'downloaded ' | sed 's/^/INFO /'
+# make-ssl-cert runs with DEBIAN_FRONTEND=noninteractive, so its debconf
+# writes nothing about the frontends it cannot use without a terminal.
+case $("$ENGINE" logs "$NAME" 2>&1) in
+    *'debconf: unable to initialize frontend'*)
+        result FAIL "the unpack makes the snakeoil key without debconf frontend lines" "the log holds 'debconf: unable to initialize frontend'" ;;
+    *'made this install its own snakeoil key'*)
+        result PASS "the unpack makes the snakeoil key without debconf frontend lines" "no 'debconf:' line in the log" ;;
+    *)
+        result FAIL "the unpack makes the snakeoil key without debconf frontend lines" "the log has no 'made this install its own snakeoil key' line" ;;
+esac
 
 if wait_systemd 900; then
     result PASS "systemd reaches a final state" "$state after about $waited s"

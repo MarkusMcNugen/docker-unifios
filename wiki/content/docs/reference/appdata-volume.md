@@ -23,7 +23,7 @@ weight: 2
 | `reset-requested.json` | | a reset asked for in UniFi OS's interface, which the next start carries out |
 | `reset-<date>-<time>` | | everything a reset moved aside, but `cache`, `import` and earlier resets; nothing in it is deleted |
 | `adopted-devices.json` | | the models of the devices UniFi Network has adopted, as the UOS Server Manager last read them, which a start compares with the build it is asked for ([How To Choose A Version](../../how-to/choose-a-version/#keep-a-usg-supported)) |
-| `import` | | a UniFi Network backup (`.unf`) to be restored, whose adopted devices each start reads and which UniFi OS's setup offers to restore; removed once setup has its copy or has finished without it ([How To Choose A Version](../../how-to/choose-a-version/#keep-a-usg-supported)) |
+| `import` | | A UniFi Network backup (`.unf`) to be restored, whose adopted devices each start reads and which UniFi OS's setup, signed in to a UI account, offers to restore; removed once setup has its copy or has finished without it ([How To Move From The Classic Controller](../../how-to/move-from-the-classic-controller/)). |
 
 The folders come from Ubiquiti's installer: `/data` and `/persistent`, which Ubiquiti's own launcher always keeps, and each path the installer's `mounts.json` lists, in a folder named after its key there. A build that lists another path gets another folder. `var_log_journal` is the image's own.
 

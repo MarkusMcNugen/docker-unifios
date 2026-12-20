@@ -3,7 +3,7 @@ title: Log Messages
 weight: 4
 ---
 
-The lines a start writes, in the order it writes them. A banner comes first: the UniFi OS wordmark, then `docker-unifios` with the image's tag (`local build` for an image built from source), its author and its repository. Each line after it begins with `unifios:`; a warning adds `warning:`, and an error, which stops the container, `error:`. UniFi OS's own output follows the last line. Values in angle brackets vary.
+The lines a start writes, in the order it writes them. A banner comes first: the UniFi OS wordmark, then `docker-unifios` with the image's tag (`local build` for an image built from source), its author and its repository. Each line after it begins with `unifios:`; a warning adds `warning:`, and an error, which stops the container, `error:`. After the last line, systemd and UniFi OS's services write to the journal inside the container, which `docker exec <container> journalctl` reads. Values in angle brackets vary.
 
 Each line is colored by what it reports: an error red, a warning yellow, the firewall's lines and a finished step (the installer verified, the build unpacked, UniFi OS starting) green, and the rest blue. `UNIFIOS_COLOR=never` or `NO_COLOR` writes them plain, and `UNIFIOS_COLOR=auto` colors them only when the container has a terminal ([Environment Variables](../environment-variables/)).
 
@@ -152,7 +152,7 @@ With `UOS_VERSION=live` ([How To Choose A Version](../../how-to/choose-a-version
 |---|---|
 | `UNIFIOS_MANAGER is false, so the UOS Server Manager does not run` | its systemd service is removed from the container's root ([Environment Variables](../environment-variables/)) |
 | `starting UniFi OS Server <version> with <command>` | the last line; the bootstrapper becomes systemd |
-| `Failed to set RLIMIT_CORE: Operation not permitted` | systemd's own, as it starts in a container run without `--ulimit core=-1`: it cannot raise its core-dump limit to unlimited. UniFi OS starts as usual ([How To Run On Unraid](../../how-to/run-on-unraid/#extra-parameters)) |
+| `Failed to set RLIMIT_CORE: Operation not permitted` | Written by systemd as it starts in a container run without `--ulimit core=-1`, when it cannot raise its core-dump limit to unlimited. UniFi OS starts as usual ([How To Run On Unraid](../../how-to/run-on-unraid/#extra-parameters)). |
 
 ## The image's services
 
