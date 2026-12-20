@@ -150,7 +150,12 @@ uos_ping() { "$ENGINE" exec "$NAME" curl -sk -o /dev/null -w '%{http_code}' http
 
 step "start"
 if [[ ${CGROUP_MODE:-podman} == podman ]]; then MODE+=(-v "$WORK/journal:/var/log/journal"); fi
-"$ENGINE" network create --subnet "$SUBNET" "$NET" >/dev/null || exit 1
+# Podman's network is made without aardvark-dns, whose instance left from an
+# earlier network leaves a new network's containers with no DNS server. No
+# container is looked up by name; each uses the host's resolvers.
+NETWORK=(--subnet "$SUBNET")
+if [[ $ENGINE == podman ]]; then NETWORK+=(--disable-dns); fi
+"$ENGINE" network create "${NETWORK[@]}" "$NET" >/dev/null || exit 1
 "$ENGINE" run -d --name "$NAME" --hostname unifios-assess --network "$NET" --ip "$TARGET" "${MODE[@]}" \
     --cap-add NET_ADMIN --cap-add NET_RAW -v "$WORK/appdata:/unifios" -e "UOS_VERSION=${UOS_VERSION:-latest}" \
     -e "UOS_SYSTEM_IP=$TARGET" "$IMAGE" >/dev/null || { step "start FAIL"; exit 1; }

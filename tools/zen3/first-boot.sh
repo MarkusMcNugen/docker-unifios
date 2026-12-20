@@ -190,7 +190,11 @@ else
     exit 1
 fi
 
-"$ENGINE" network create "$NET" >/dev/null || { result FAIL "test network is created" "$ENGINE network create failed"; exit 1; }
+# Podman's network is made without aardvark-dns, whose instance left from an
+# earlier network leaves a new network's containers with no DNS server. No
+# container is looked up by name; each uses the host's resolvers.
+if [ "$ENGINE" = podman ]; then set -- --disable-dns; else set --; fi
+"$ENGINE" network create "$@" "$NET" >/dev/null || { result FAIL "test network is created" "$ENGINE network create failed"; exit 1; }
 "$ENGINE" pull -q "$PROBE" >/dev/null || { result FAIL "probe image is pulled" "$ENGINE pull failed"; exit 1; }
 mkdir -p "$WORK/closed" && chmod 700 "$WORK/closed"
 "$ENGINE" run --name "$NAME-closed" --network "$NET" -v "$WORK/closed:/unifios" "$TAG" >"$WORK/closed.log" 2>&1
