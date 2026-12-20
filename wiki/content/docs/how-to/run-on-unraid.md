@@ -14,12 +14,12 @@ Install **unifios** from Community Apps. Its template fills in the settings belo
 | Port 443, TCP | `11443` |
 | Port 8080, TCP | `8080` |
 | Port 3478, UDP | `3478` |
-| Port 10001, UDP | `10001` |
+| Port 10002, UDP | `10001` |
 | Path `/unifios` | `/mnt/user/appdata/unifios` |
 | Variable `UOS_SYSTEM_IP` | This server's address |
 | Variable `UOS_VERSION` | `latest` |
 
-Set `UOS_SYSTEM_IP` to this server's address. UniFi Network tells devices to inform there, and on the bridge they cannot reach the container's own address. Keep port 8080 at 8080 on the host, since devices are told to inform at port 8080. Unraid's own web interface takes 443, so UniFi OS's is published on 11443.
+Set `UOS_SYSTEM_IP` to this server's address. UniFi Network tells devices to inform there, and on the bridge they cannot reach the container's own address. Keep port 8080 at 8080 on the host, since devices are told to inform at port 8080. Unraid's own web interface takes 443, so UniFi OS's is published on 11443. Host udp 10001 goes to the container's udp 10002, the image's discovery relay, which passes each device's discovery broadcast on to both of UniFi OS's listeners on udp 10001 ([Ports](../../reference/ports/#on-each-kind-of-network)).
 
 The first start downloads UniFi OS Server, about 760 MB, checks it and unpacks it, which takes a few minutes; the container's log says when it starts UniFi OS. Then open `https://<server>:11443/` and set UniFi OS up.
 

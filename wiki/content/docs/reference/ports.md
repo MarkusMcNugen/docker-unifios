@@ -41,7 +41,7 @@ The start's log names the open ports in a line beginning `firewall: inbound tcp`
 
 ## On each kind of network
 
-On Docker's bridge, a port answers on the host only where it is published with `-p`, so publish the ones your devices and features use. Devices cannot reach the container's own address there; `UOS_SYSTEM_IP` gives UniFi Network the host's address to hand them.
+On Docker's bridge, a port answers on the host only where it is published with `-p`, so publish the ones your devices and features use. Publish device discovery as `-p 10001:10002/udp`: Docker passes a device's discovery broadcast in only as a datagram addressed to the container, which one of the two sockets UniFi OS keeps on udp 10001 receives, while the relay on udp 10002 broadcasts it again inside the container, where both receive it. Devices cannot reach the container's own address there; `UOS_SYSTEM_IP` gives UniFi Network the host's address to hand them.
 
 On a macvlan or ipvlan network, such as Unraid's br0, the container has an address of its own on the LAN, and every open port answers there without `-p`. Replies to the container's own connections pass there as on any other network; how the start makes sure of that is in [Security Model](../../explanation/security-model/#the-firewall).
 

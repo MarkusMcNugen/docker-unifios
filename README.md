@@ -30,7 +30,7 @@ The image holds no Ubiquiti code. UniFi OS runs under systemd with SYS_ADMIN dro
 docker run -d --name unifios --restart unless-stopped --stop-timeout 120 --ulimit core=-1 \
   --cgroupns=private --cap-add=SYS_ADMIN --cap-add=NET_ADMIN --cap-add=NET_RAW \
   --tmpfs /run:exec --tmpfs /run/lock --tmpfs /tmp:exec \
-  -p 11443:443 -p 8080:8080 -p 3478:3478/udp -p 10001:10001/udp \
+  -p 11443:443 -p 8080:8080 -p 3478:3478/udp -p 10001:10002/udp \
   -v /srv/unifios:/unifios \
   -e UOS_SYSTEM_IP=192.168.1.10 \
   markusmcnugen/unifios
@@ -92,7 +92,7 @@ The firewall opens these and drops everything else that arrives. tcp 80 and 443 
 | tcp 5671, tcp 28082 | UniFi Network |
 | tcp 9543 | Identity Hub |
 
-On Docker's bridge, publish the ports your devices and features use. On a macvlan or ipvlan network such as Unraid's br0, the container has its own address and every port above answers there.
+On Docker's bridge, publish the ports your devices and features use, with host udp 10001 going to the container's udp 10002: Docker passes each discovery broadcast in as a datagram one socket receives, and the relay sends it on to both of UniFi OS's listeners on udp 10001. On a macvlan or ipvlan network such as Unraid's br0, the container has its own address and every port above answers there.
 
 ## Security
 
