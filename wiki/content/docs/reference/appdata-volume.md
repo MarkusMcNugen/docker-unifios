@@ -18,6 +18,10 @@ weight: 2
 | `cache/debian` | | the tested Debian updates, one file per package, kept for the next unpack and checked at every use |
 | `last-run.json` | | the build that last ran on this data, which a later start compares with the build it is asked for ([How To Choose A Version](../../how-to/choose-a-version/#go-back-to-an-older-build)) |
 | `uos-systemState.json` | | the latest system state UniFi OS reported to the UOS Server Manager, with the time it came |
+| `uos-runnableStateChanged.json` | | the latest change to an application's state UniFi OS reported to the UOS Server Manager, with the time it came |
+| `requested-build.json` | | the build an update asked for in UniFi OS's interface, which the next start installs when it is newer than the build `UOS_VERSION` chooses and keeps the adopted devices |
+| `reset-requested.json` | | a reset asked for in UniFi OS's interface, which the next start carries out |
+| `reset-<date>-<time>` | | everything a reset moved aside, but `cache`, `import` and earlier resets; nothing in it is deleted |
 | `adopted-devices.json` | | the models of the devices UniFi Network has adopted, as the UOS Server Manager last read them, which a start compares with the build it is asked for ([How To Choose A Version](../../how-to/choose-a-version/#keep-a-usg-supported)) |
 | `import` | | a UniFi Network backup (`.unf`) to be restored, whose adopted devices each start reads and which UniFi OS's setup offers to restore; removed once setup has its copy or has finished without it ([How To Choose A Version](../../how-to/choose-a-version/#keep-a-usg-supported)) |
 
