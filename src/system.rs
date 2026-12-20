@@ -146,11 +146,8 @@ pub fn prepare_cgroups(mounts: &Mounts) -> Result<CgroupMode> {
     match (mode, writable) {
         (_, true) => {}
         (CgroupMode::Private, false) => {
-            rustix::mount::mount_remount(cgroup_root, remount_flags(&mount.options), "").context(|| {
-                "remount the container's cgroup tree read-write (start the container with --cap-add SYS_ADMIN, \
-                 or in the host's cgroup namespace with /sys/fs/cgroup mounted read-write)"
-                    .to_string()
-            })?;
+            rustix::mount::mount_remount(cgroup_root, remount_flags(&mount.options), "")
+                .map_err(|errno| Error::new(remount_refusal(errno)))?;
             let after = Mounts::read()?;
             if !after
                 .at(cgroup_root)
@@ -192,9 +189,45 @@ fn drop_sys_admin() -> Result<()> {
     Ok(())
 }
 
+/// What the start says when the kernel refuses to remount the cgroup tree.
+/// EACCES comes from a security module, such as the AppArmor profile Docker
+/// applies on hosts with AppArmor, which refuses the mount whatever the
+/// container's capabilities.
+fn remount_refusal(errno: rustix::io::Errno) -> String {
+    if errno == rustix::io::Errno::ACCESS {
+        format!(
+            "remount the container's cgroup tree read-write: {errno}; a security module refused it, \
+             as Docker's AppArmor profile does on a host with AppArmor, such as Ubuntu: start the \
+             container with --security-opt apparmor=unconfined"
+        )
+    } else {
+        format!(
+            "remount the container's cgroup tree read-write (start the container with --cap-add SYS_ADMIN, \
+             or in the host's cgroup namespace with /sys/fs/cgroup mounted read-write): {errno}"
+        )
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_remount_refused_with_eacces_names_apparmor() {
+        let message = remount_refusal(rustix::io::Errno::ACCESS);
+        assert!(
+            message.contains("--security-opt apparmor=unconfined"),
+            "{message}"
+        );
+        assert!(!message.contains("SYS_ADMIN"), "{message}");
+    }
+
+    #[test]
+    fn a_remount_refused_otherwise_names_sys_admin() {
+        let message = remount_refusal(rustix::io::Errno::PERM);
+        assert!(message.contains("--cap-add SYS_ADMIN"), "{message}");
+        assert!(!message.contains("apparmor"), "{message}");
+    }
 
     const SAMPLE: &str = "766 765 0:36 / /sys/fs/cgroup ro,nosuid,nodev,noexec,relatime - cgroup2 cgroup rw,nsdelegate\n\
                           801 765 0:52 /appdata/unifios /unifios rw,relatime - btrfs /dev/loop2 rw\n\

@@ -26,3 +26,4 @@
 - UniFi OS builds a support file under Podman's default pids limit: the start lifts systemd's default task limit, which held each service to 15% of the container's limit, too few tasks for UniFi Core's support-file worker.
 - A container run with `--ulimit core=-1`, as the quick start and the Unraid template run it, starts without systemd's `Failed to set RLIMIT_CORE: Operation not permitted`, and every UniFi OS service keeps a core-dump limit of 0, so none writes a core dump.
 - An unpack makes the install's snakeoil key without debconf's lines about the frontends it cannot use in a container.
+- When a security module refuses the cgroup tree's remount, as Docker's AppArmor profile does on a host with AppArmor such as Ubuntu, the start's error says to add `--security-opt apparmor=unconfined` in place of the SYS_ADMIN advice.

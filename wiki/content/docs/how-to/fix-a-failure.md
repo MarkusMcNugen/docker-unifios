@@ -25,6 +25,14 @@ A container moved to another network while it runs is left with an interface nam
 
 The bootstrapper uses SYS_ADMIN once and drops it before UniFi OS starts ([Security Model](../../explanation/security-model/)).
 
+`remount the container's cgroup tree read-write: Permission denied (os error 13); a security module refused it, ...`: Docker applies its own AppArmor profile on a host with AppArmor, such as Ubuntu, and the profile refuses the remount whatever the container's capabilities. Start the container with:
+
+```bash
+--security-opt apparmor=unconfined
+```
+
+On Unraid the remount succeeds with the template's options, which do not include this one.
+
 `the container shares the host's cgroup namespace but /sys/fs/cgroup is read-only`: the same two options fix it.
 
 `/sys/fs/cgroup is <type>, not cgroup2` or `this host uses cgroup v1`: UniFi OS's systemd needs cgroup v2, which the host's kernel and container runtime must provide.

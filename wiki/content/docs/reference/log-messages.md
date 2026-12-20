@@ -35,6 +35,7 @@ Every setting is checked before anything changes, so these come first.
 | `cgroup tree ready in the Private namespace; SYS_ADMIN is dropped` | the container's own cgroup namespace, remounted read-write when it was read-only; `Host` when the container shares the host's |
 | `the cgroup mount's option <option> is not carried into the remount` | an option of the read-only mount the remount leaves out |
 | `error: remount the container's cgroup tree read-write (start the container with --cap-add SYS_ADMIN, ...): <reason>` | the container lacks SYS_ADMIN |
+| `error: remount the container's cgroup tree read-write: Permission denied (os error 13); a security module refused it, ...` | Docker's AppArmor profile refused the remount, on a host with AppArmor such as Ubuntu; start the container with `--security-opt apparmor=unconfined` ([How To Fix A Failure](../../how-to/fix-a-failure/#the-cgroup-tree)). |
 | `error: the container shares the host's cgroup namespace but /sys/fs/cgroup is read-only; ...` | |
 | `error: /sys/fs/cgroup is <type>, not cgroup2; ...`, `error: this host uses cgroup v1, ...` | UniFi OS's systemd needs cgroup v2 |
 

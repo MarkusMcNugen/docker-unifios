@@ -39,7 +39,7 @@ docker logs -f unifios
 
 The first start downloads UniFi OS Server, about 760 MB, checks it and unpacks it, which takes a few minutes; the log says when it starts UniFi OS. Then open `https://<host>:11443/` and set it up. `UOS_SYSTEM_IP` is the address devices inform at: this host's, since devices cannot reach the container's own address on Docker's bridge.
 
-`--stop-timeout 120` gives UniFi OS's databases time to close cleanly when the container stops. `--ulimit core=-1` lets systemd raise its core-dump limit as it starts, which it otherwise reports with a warning; the image keeps UniFi OS's services from writing core dumps.
+`--stop-timeout 120` gives UniFi OS's databases time to close cleanly when the container stops. `--ulimit core=-1` lets systemd raise its core-dump limit as it starts, which it otherwise reports with a warning; the image keeps UniFi OS's services from writing core dumps. On a Docker host with AppArmor, such as Ubuntu, add `--security-opt apparmor=unconfined`: Docker's AppArmor profile refuses the remount the start makes for systemd.
 
 ## Why this image
 
