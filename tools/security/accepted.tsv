@@ -43,6 +43,7 @@ zap	10015	^GET https://[^/]+/	Informational: ZAP asks for a second look at UniFi
 zap	10049	^GET https://[^/]+/	Informational: ZAP notes which of UniFi OS's responses a cache may store, as Ubiquiti's headers set them.
 zap	90022	^GET https://[^/]+/api/wireless-scan$	To the signed-in owner, UniFi OS's API answers a request for a wireless scan, which a server has no radio for, with its error text.
 zap	10096	^GET https://[^/]+/api/system$	The signed-in owner's system information carries Unix timestamps, such as when the system started.
+zap	10104	^GET https://[^/]+/api(/apps)?$	Informational: UniFi OS's answers changed while the scan ran. Asked three times each, signed in and signed out, /api and /api/apps give the same status and body to a current browser and to both Internet Explorer User-Agents the fuzzer sent.
 nuclei	tech-detect:nginx|waf-detect:nginxgeneric|tls-version|unifi-os-panel|ssl-dns-names	.+	Informational: nuclei names the web server (nginx), the TLS version, the names in UniFi OS's certificate and its sign-in page.
 nuclei	http-missing-security-headers:.+	.+	UniFi OS's web interface, served as Ubiquiti ships it, sets none of these headers.
 nuclei	weak-hsts-detect|xss-deprecated-header	.+	Headers Ubiquiti's nginx sets: Strict-Transport-Security for 180 days, and the old X-XSS-Protection header.
