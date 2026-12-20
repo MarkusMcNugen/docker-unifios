@@ -189,7 +189,17 @@ pub fn choose(
             network: None,
         });
     }
-    let catalog = catalog()?;
+    choose_in(&catalog()?, platform, version, exact)
+}
+
+/// The build `version` asks for among `catalog`'s builds for `platform`, at
+/// or above the floor. `exact` is `version` when it is an exact version.
+fn choose_in(
+    catalog: &Catalog,
+    platform: &str,
+    version: Option<&str>,
+    exact: Option<&str>,
+) -> Result<Build> {
     let floor = version_key(&catalog.floor.version)?;
     let mut here = Vec::new();
     for build in catalog.builds.iter().filter(|b| b.platform == platform) {
@@ -317,23 +327,25 @@ mod tests {
 
     #[test]
     fn latest_takes_any_stage_and_stable_takes_official_only() {
-        assert_eq!(choose(None, None, None, None).unwrap().version, "6.0.24");
-        assert_eq!(
-            choose(Some("latest"), None, None, None).unwrap().version,
-            "6.0.24"
-        );
-        assert_eq!(
-            choose(Some("live"), None, None, None).unwrap().version,
-            "6.0.24"
-        );
-        assert_eq!(
-            choose(Some("stable"), None, None, None).unwrap().version,
-            "5.1.42"
-        );
-        assert_eq!(
-            choose(Some("6.0.21"), None, None, None).unwrap().version,
-            "6.0.21"
-        );
+        let catalog: Catalog = serde_json::from_str(
+            r#"{"floor": {"version": "5.0.8", "reason": "test"}, "builds": [
+                {"version": "6.0.30", "channel": "release-candidate", "platform": "linux-x64", "url": "u"},
+                {"version": "6.0.24", "channel": "official", "platform": "linux-x64", "url": "u"},
+                {"version": "6.0.40", "channel": "official", "platform": "linux-arm64", "url": "u"},
+                {"version": "5.1.42", "channel": "official", "platform": "linux-x64", "url": "u"}
+            ]}"#,
+        )
+        .unwrap();
+        let pick = |version, exact| {
+            choose_in(&catalog, "linux-x64", version, exact)
+                .unwrap()
+                .version
+        };
+        assert_eq!(pick(None, None), "6.0.30");
+        assert_eq!(pick(Some("latest"), None), "6.0.30");
+        assert_eq!(pick(Some("live"), None), "6.0.30");
+        assert_eq!(pick(Some("stable"), None), "6.0.24");
+        assert_eq!(pick(Some("5.1.42"), Some("5.1.42")), "5.1.42");
         assert!(choose(Some("4.0.0"), None, None, None).is_err());
         assert!(version_key("5.1.9").unwrap() < version_key("5.1.42").unwrap());
     }
