@@ -32,14 +32,17 @@
 # reset asked for in UniFi OS, which the manager must record and carry out by
 # ending the container, and which the next start must carry out by moving
 # UniFi OS's data into appdata/reset-<stamp>/ so that UniFi OS starts
-# without the owner set up before. Last, a
+# without the owner set up before. Then a
 # start in a helper's network namespace that holds an ipvlan interface, with
 # UNIFIOS_COLOR=always, that must add tc's ct action to its ingress and write
 # the banner and its lines in color; two short starts with UNIFIOS_COLOR=auto
 # that must color their lines with a terminal and only then; and a start on
 # that interface with its ingress taken beforehand, which must write the
 # stateless reply rules, get answers from outside, and still open a new
-# connection only on a published port.
+# connection only on a published port. Last, two starts with UOS_VERSION=live:
+# with Ubiquiti's community site out of reach, which must warn in three lines
+# and install the catalog's newest, and with it in reach, which must name the
+# newest release Ubiquiti's posts list.
 # Prints PASS, FAIL and INFO lines; the containers, the test network, the
 # image and the work folder are removed on every exit path.
 # A wait that passes its bound is a FAIL: 1800 s for an unpack, 900 s for
@@ -153,6 +156,9 @@ start() {
     esac
     if [ -n "${BLOCK_DEBIAN:-}" ]; then
         set -- "$@" --add-host deb.debian.org:127.0.0.1 --add-host snapshot.debian.org:127.0.0.1
+    fi
+    if [ -n "${BLOCK_COMMUNITY:-}" ]; then
+        set -- "$@" --add-host community.ui.com:127.0.0.1 --add-host community.svc.ui.com:127.0.0.1
     fi
     "$ENGINE" run -d --name "$NAME" --hostname unifios-test --network "$NET" "$@" --cap-add NET_ADMIN --cap-add NET_RAW \
         -v "$WORK/appdata:/unifios" -e UOS_VERSION="$VERSION" \
@@ -804,6 +810,36 @@ fi
 "$ENGINE" rm -f "$NAME" >/dev/null 2>&1
 "$ENGINE" rm -f "$NAME-ipvlan" >/dev/null 2>&1
 "$ENGINE" rm -f "$NAME-keeper" >/dev/null 2>&1
+
+# UOS_VERSION=live. With Ubiquiti's community site out of reach the start
+# says so in three warning lines and installs the catalog's newest; with the
+# site in reach it names the newest release Ubiquiti's posts list.
+VERSION=live
+BLOCK_COMMUNITY=true
+start || { result FAIL "container starts with UOS_VERSION=live" "$ENGINE run failed"; exit 1; }
+warned=0
+if wait_log 'starting UniFi OS Server' 1800; then
+    warned=$("$ENGINE" logs "$NAME" 2>&1 | grep -c -E "^unifios: warning: (UOS_VERSION is live, but Ubiquiti's release posts could not be read|installing UniFi OS Server .*, the newest this image's catalog lists|the next start looks the release posts up again)")
+fi
+if [ "$warned" -eq 3 ]; then
+    result PASS "with Ubiquiti's release posts out of reach, UOS_VERSION=live warns and installs the catalog's newest" \
+        "$("$ENGINE" logs "$NAME" 2>&1 | grep -E '^unifios: (warning: installing|starting UniFi OS Server)' | tr '\n' ' ' | cut -c1-300)"
+else
+    result FAIL "with Ubiquiti's release posts out of reach, UOS_VERSION=live warns and installs the catalog's newest" \
+        "$warned of 3 warning lines; $("$ENGINE" logs "$NAME" 2>&1 | grep -E '^unifios:' | tail -n 3 | tr '\n' ' ')"
+fi
+remove_container
+BLOCK_COMMUNITY=""
+start || { result FAIL "container starts with UOS_VERSION=live and the site in reach" "$ENGINE run failed"; exit 1; }
+if wait_log 'starting UniFi OS Server' 1800 \
+    && "$ENGINE" logs "$NAME" 2>&1 | grep -q "^unifios: UOS_VERSION is live: Ubiquiti's release posts name UniFi OS Server"; then
+    result PASS "UOS_VERSION=live reads Ubiquiti's release posts at the start" \
+        "$("$ENGINE" logs "$NAME" 2>&1 | grep -E "UOS_VERSION is live|starting UniFi OS Server" | tr '\n' ' ' | cut -c1-300)"
+else
+    result FAIL "UOS_VERSION=live reads Ubiquiti's release posts at the start" \
+        "$("$ENGINE" logs "$NAME" 2>&1 | grep -E '^unifios:' | grep -E 'live|warning|error' | tail -n 3 | tr '\n' ' ')"
+fi
+remove_container
 
 echo "RESULT $FAILED failed"
 [ "$FAILED" -eq 0 ]

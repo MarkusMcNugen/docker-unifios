@@ -21,7 +21,7 @@ const ATTEMPTS: u32 = 4;
 const DEBIAN_HOSTS: [&str; 2] = ["https://deb.debian.org/", "https://snapshot.debian.org/"];
 const PROGRESS_STEP: u64 = 64 << 20;
 
-fn agent() -> Agent {
+pub(crate) fn agent() -> Agent {
     Agent::config_builder()
         .tls_config(
             TlsConfig::builder()

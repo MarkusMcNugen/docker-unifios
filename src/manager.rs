@@ -253,9 +253,9 @@ pub(crate) fn write_json(path: &Path, value: &Value) -> Result<()> {
 /// UOS_VERSION names an exact version.
 fn request_update(appdata: &Path, body: &Body) -> Result<()> {
     match std::env::var("UOS_VERSION") {
-        Ok(pinned) if !matches!(pinned.trim(), "" | "latest" | "stable") => {
+        Ok(pinned) if !matches!(pinned.trim(), "" | "latest" | "live" | "stable") => {
             return Err(Error::new(format!(
-                "UOS_VERSION is {pinned}; set it to latest or stable to update from UniFi OS"
+                "UOS_VERSION is {pinned}; set it to latest, live or stable to update from UniFi OS"
             )));
         }
         Ok(_) | Err(std::env::VarError::NotPresent) => {}

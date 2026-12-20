@@ -24,7 +24,7 @@ use crate::devices::{self, Limit};
 use crate::error::{Context, Error, Result};
 use crate::system::{self, Mounts};
 use crate::unpack::{self, Rules};
-use crate::{debian, fetch, firewall, layout, log, manager, oci, zipread};
+use crate::{debian, fetch, firewall, layout, live, log, manager, oci, zipread};
 
 const OWN_DIR: &str = "/.unifios";
 const OVERLAY_DIR: &str = "/.unifios/overlay";
@@ -1080,7 +1080,7 @@ fn use_requested_build(appdata: &Path, build: &mut Build) -> Result<bool> {
     let pinned = setting("UOS_INSTALLER_URL")?.is_some()
         || !matches!(
             setting("UOS_VERSION")?.as_deref(),
-            None | Some("latest") | Some("stable")
+            None | Some("latest") | Some("live") | Some("stable")
         );
     if pinned {
         remove_any(&path)?;
@@ -1117,13 +1117,59 @@ fn use_requested_build(appdata: &Path, build: &mut Build) -> Result<bool> {
     Ok(true)
 }
 
+/// With UOS_VERSION=live, takes the newest UniFi OS Server on Ubiquiti's
+/// release posts when it is newer than `build`, the catalog's newest. When
+/// the posts cannot be read, `build` stays and the start says so in warning
+/// lines. Returns whether it took a build from the posts.
+fn look_up_live(build: &mut Build) -> Result<bool> {
+    let platform = catalog::platform()?;
+    let found = match live::newest(platform) {
+        Ok(found) => found,
+        Err(error) => {
+            log(&format!(
+                "warning: UOS_VERSION is live, but Ubiquiti's release posts could not be read: {error}"
+            ));
+            log(&format!(
+                "warning: installing UniFi OS Server {}, the newest this image's catalog lists, which may be older than Ubiquiti's newest release",
+                build.version
+            ));
+            log("warning: the next start looks the release posts up again");
+            return Ok(false);
+        }
+    };
+    if catalog::version_key(&found.version)? <= catalog::version_key(&build.version)? {
+        log(&format!(
+            "UOS_VERSION is live: Ubiquiti's release posts name UniFi OS Server {} as the newest, and this image's catalog lists {}",
+            found.version, build.version
+        ));
+        return Ok(false);
+    }
+    log(&format!(
+        "UOS_VERSION is live: Ubiquiti's release posts name UniFi OS Server {}, newer than {} in this image's catalog",
+        found.version, build.version
+    ));
+    *build = Build {
+        version: found.version,
+        channel: "live".to_string(),
+        platform: platform.to_string(),
+        url: found.url,
+        size: None,
+        sha256: None,
+        network: None,
+    };
+    Ok(true)
+}
+
 /// How the settings named the build to install.
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Asked {
-    /// UOS_VERSION is latest or stable, or unset.
+    /// UOS_VERSION is latest, live or stable, or unset.
     Channel,
     /// An update from UniFi OS's UI asked for the build.
     Update,
+    /// UOS_VERSION is live, and Ubiquiti's release posts named a build newer
+    /// than the catalog's.
+    Live,
     /// UOS_VERSION names an exact version.
     Exact,
     /// UOS_INSTALLER_URL names the installer.
@@ -1131,16 +1177,19 @@ enum Asked {
 }
 
 /// How the settings named the build; `requested` when UniFi OS's update
-/// chose it.
-fn asked(requested: bool) -> Result<Asked> {
+/// chose it, `live` when Ubiquiti's release posts did.
+fn asked(requested: bool, live: bool) -> Result<Asked> {
     if setting("UOS_INSTALLER_URL")?.is_some() {
         return Ok(Asked::Address);
     }
     if requested {
         return Ok(Asked::Update);
     }
+    if live {
+        return Ok(Asked::Live);
+    }
     Ok(match setting("UOS_VERSION")?.as_deref() {
-        None | Some("latest" | "stable") => Asked::Channel,
+        None | Some("latest" | "live" | "stable") => Asked::Channel,
         Some(_) => Asked::Exact,
     })
 }
@@ -1190,8 +1239,11 @@ fn drop_update_request(appdata: &Path, why: &str) -> Result<()> {
 /// its Network, as for an installer address, which is checked after the
 /// download. When the channel or UniFi OS's update chose a build that leaves
 /// one behind, the newest build of the channel that keeps them is taken; an
-/// exact build that leaves one behind is refused. UNIFIOS_ALLOW_DEVICE_LOSS
-/// installs `build` anyway.
+/// exact build that leaves one behind is refused. A build UniFi OS's update
+/// or Ubiquiti's release posts chose, whose Network the catalog does not
+/// record, gives way to the channel's choice, the update's even under
+/// UNIFIOS_ALLOW_DEVICE_LOSS. Otherwise UNIFIOS_ALLOW_DEVICE_LOSS installs
+/// `build` anyway.
 fn keep_devices(
     build: Build,
     channel_choice: &Build,
@@ -1203,15 +1255,20 @@ fn keep_devices(
     };
     let below = catalog::version_key(&limit.below)?;
     let Some(network) = build.network.clone() else {
+        let unknown = format!(
+            "this image's catalog does not record which UniFi Network UniFi OS Server {} bundles, so it cannot be checked against {}",
+            build.version,
+            limit.devices_text()
+        );
         if asked == Asked::Update {
-            drop_update_request(
-                keep.appdata,
-                &format!(
-                    "this image's catalog does not record which UniFi Network UniFi OS Server {} bundles, so it cannot be checked against {}",
-                    build.version,
-                    limit.devices_text()
-                ),
-            )?;
+            drop_update_request(keep.appdata, &unknown)?;
+            return keep_devices(channel_choice.clone(), channel_choice, Asked::Channel, keep);
+        }
+        if asked == Asked::Live && !keep.allow_loss {
+            log(&format!(
+                "UOS_VERSION is live, but {unknown}; keeping to this image's catalog, and UNIFIOS_ALLOW_DEVICE_LOSS=true installs {} anyway",
+                build.version
+            ));
             return keep_devices(channel_choice.clone(), channel_choice, Asked::Channel, keep);
         }
         return Ok(build);
@@ -1232,7 +1289,7 @@ fn keep_devices(
     }
     let keeper = catalog::newest_keeping(keep.channel, &below, keep.last_run)?;
     match (asked, keeper) {
-        (Asked::Channel | Asked::Update, Some(keeper)) => {
+        (Asked::Channel | Asked::Update | Asked::Live, Some(keeper)) => {
             if asked == Asked::Update {
                 drop_update_request(keep.appdata, &problem)?;
             }
@@ -1366,6 +1423,7 @@ pub fn run() -> Result<Infallible> {
 
     apply_reset(&appdata, &mounts)?;
     let channel_choice = build.clone();
+    let live = setting("UOS_VERSION")?.as_deref() == Some("live") && look_up_live(&mut build)?;
     let requested = use_requested_build(&appdata, &mut build)?;
 
     let last_run = last_run_path(&appdata, &mounts);
@@ -1405,7 +1463,7 @@ pub fn run() -> Result<Infallible> {
         allow_loss: flag(ALLOW_DEVICE_LOSS)?,
         appdata: &appdata,
     };
-    let build = keep_devices(build, &channel_choice, asked(requested)?, &keep)?;
+    let build = keep_devices(build, &channel_choice, asked(requested, live)?, &keep)?;
     check_downgrade(&last_run, &build.version, flag(ALLOW_DOWNGRADE)?)?;
     let from_5x = last_run_major(&last_run)?.is_some_and(|major| major < 6);
 
@@ -1806,6 +1864,36 @@ mod tests {
         assert_eq!(fallback.version, "6.0.24");
         assert!(!request.exists());
         fs::remove_dir_all(&appdata).unwrap();
+    }
+
+    #[test]
+    fn keeps_to_the_catalog_when_a_live_build_cannot_be_checked_against_an_adopted_device() {
+        let appdata = crate::scratch::folder("keep-live");
+        let limit = usg_limit();
+        let keep = Keep {
+            limit: Some(&limit),
+            last_run: None,
+            channel: Some("live"),
+            allow_loss: false,
+            appdata: &appdata,
+        };
+        let channel_choice = catalog::choose(Some("live"), None, None, None).unwrap();
+        let mut live = network_11_build();
+        live.network = None;
+        let kept = keep_devices(live.clone(), &channel_choice, Asked::Live, &keep).unwrap();
+        assert_eq!(kept.version, channel_choice.version);
+        let allowed = Keep {
+            allow_loss: true,
+            ..keep
+        };
+        let taken = keep_devices(live.clone(), &channel_choice, Asked::Live, &allowed).unwrap();
+        assert_eq!(taken.version, live.version);
+        let free = Keep {
+            limit: None,
+            ..keep
+        };
+        let taken = keep_devices(live.clone(), &channel_choice, Asked::Live, &free).unwrap();
+        assert_eq!(taken.version, live.version);
     }
 
     #[test]

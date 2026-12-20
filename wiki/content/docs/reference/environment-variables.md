@@ -7,7 +7,7 @@ Every variable the container reads. All are optional. An empty value counts as u
 
 | Variable | Default | Accepted values | Effect |
 |---|---|---|---|
-| `UOS_VERSION` | `latest` | `latest`, `stable`, or a version the catalog lists, such as `5.1.42` | The UniFi OS Server build to install ([How To Choose A Version](../../how-to/choose-a-version/)). `latest` is the newest build, release candidates included, and `stable` the newest official one. A version below 5.0.8 is refused |
+| `UOS_VERSION` | `latest` | `latest`, `live`, `stable`, or a version the catalog lists, such as `5.1.42` | The UniFi OS Server build to install ([How To Choose A Version](../../how-to/choose-a-version/)). `latest` is the newest build, release candidates included, and `stable` the newest official one. `live` looks Ubiquiti's release posts up at each start and installs a newer release than the catalog's, or the catalog's newest, with warning lines, when the posts cannot be read ([Follow Ubiquiti's newest release](../../how-to/choose-a-version/#follow-ubiquitis-newest-release)). A version below 5.0.8 is refused |
 | `UOS_SYSTEM_IP` | empty | a host name or an address: letters, digits, `.`, `-` and `:` | The address UniFi Network tells devices to inform at, written at each start as `system_ip` in its `system.properties`. On Docker's bridge it is the host's address, since devices cannot reach the container's own |
 | `UNIFIOS_ALLOW_8443` | `false` | `true`, `false` | `true` opens tcp 8443, UniFi Network's own web port, in the firewall ([Ports](../ports/)) |
 | `UNIFIOS_FIREWALL` | `true` | `true`, `false` | `false` starts UniFi OS without writing the firewall |

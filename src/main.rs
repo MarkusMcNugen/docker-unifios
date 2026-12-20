@@ -18,6 +18,7 @@ mod fetch;
 mod firewall;
 mod layout;
 mod legacy;
+mod live;
 mod manager;
 mod oci;
 mod relay;

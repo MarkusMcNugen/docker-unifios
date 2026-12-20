@@ -8,6 +8,7 @@ weight: 1
 | `UOS_VERSION` | Installs |
 |---|---|
 | `latest` (default) | the newest build in the catalog, release candidates included |
+| `live` | the newest release on Ubiquiti's release posts, looked up at each start, when it is newer than the catalog's; the catalog's newest otherwise |
 | `stable` | the newest official build in the catalog |
 | an exact version, such as `5.1.42` | that build, when the catalog lists it |
 
@@ -30,7 +31,7 @@ The new container's first start takes the installer from `cache/installers` when
 
 UniFi Core, UniFi OS's own service, lists four gateways as legacy: the models UGW3 (the USG), UGW4, UGW8 and UGWXG. While one is adopted, it blocks updates to UniFi Network 11.0.0 or later, and so does the image, since a Network that has run version 11 cannot go back:
 
-- With `latest` or `stable`, a start installs the newest build of that choice whose UniFi Network still supports the adopted gateway, and the log says so.
+- With `latest`, `live` or `stable`, a start installs the newest build of that choice whose UniFi Network still supports the adopted gateway, and the log says so.
 - An exact `UOS_VERSION` whose UniFi Network drops it stops the start before anything is installed, naming the newest build that keeps it.
 - `UNIFIOS_ALLOW_DEVICE_LOSS=true` installs the build anyway, with a warning in the log.
 
@@ -39,6 +40,10 @@ The UOS Server Manager reads the adopted devices from UniFi Network's database e
 To restore a backup into a new container, such as one from a UniFi Network Application installed on its own, put the `.unf` in the appdata volume's `import` folder, or name it with `UNIFIOS_IMPORT_FILE`, before the first start. The start reads the devices the backup lists and installs a build that keeps them. UniFi OS Server 6.0.24's setup then offers the backup on its Import Your Existing UniFi Network step, whose Finish restores the backup's UniFi Network data; Continue Without Importing leaves it out. After Finish, signing in with the owner named in setup can be refused for some minutes while UniFi OS finishes the import; in tests it worked within 20 minutes.
 
 A backup in `import` is removed once setup has its copy, or once setup has finished without it, since it holds the network's Wi-Fi keys and admin password hashes; a file `UNIFIOS_IMPORT_FILE` names is never removed. UniFi Network's own restore, in its settings, takes a backup at any time.
+
+## Follow Ubiquiti's newest release
+
+`UOS_VERSION=live` reads UniFi OS Server's release posts on Ubiquiti's community site at each start, through the API the site's own pages use, and installs the newest release of any stage when it is newer than the catalog's newest. Its installer is checked against the SHA-256 Ubiquiti serves beside it. When the posts cannot be read, the start installs the catalog's newest and says so in warning lines, and the next start looks again. While a legacy gateway is adopted, a release newer than the catalog gives way to the catalog's choice, since the catalog does not record which UniFi Network it bundles; `UNIFIOS_ALLOW_DEVICE_LOSS=true` installs it anyway.
 
 ## Install a build the catalog does not list
 

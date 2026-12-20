@@ -133,9 +133,11 @@ pub fn check_address(url: &str) -> Result<()> {
 }
 
 /// The build the settings ask for. `version` is UOS_VERSION: `latest`,
-/// `stable` or an exact version, and only an exact one also gives the
-/// version of the installer at `url`. `url`, `sha256` and `size` are
-/// UOS_INSTALLER_URL, UOS_INSTALLER_SHA256 and UOS_INSTALLER_SIZE.
+/// `live`, `stable` or an exact version, and only an exact one also gives
+/// the version of the installer at `url`. `live` chooses here as `latest`
+/// does; the start looks Ubiquiti's release posts up beside it. `url`,
+/// `sha256` and `size` are UOS_INSTALLER_URL, UOS_INSTALLER_SHA256 and
+/// UOS_INSTALLER_SIZE.
 pub fn choose(
     version: Option<&str>,
     url: Option<&str>,
@@ -144,10 +146,10 @@ pub fn choose(
 ) -> Result<Build> {
     let platform = platform()?;
     let exact = match version {
-        None | Some("latest" | "stable") => None,
+        None | Some("latest" | "live" | "stable") => None,
         Some(exact) => {
             version_key(exact).context(|| {
-                "UOS_VERSION is latest, stable or a version such as 5.1.42".to_string()
+                "UOS_VERSION is latest, live, stable or a version such as 5.1.42".to_string()
             })?;
             Some(exact)
         }
@@ -229,8 +231,8 @@ pub fn choose(
     )))
 }
 
-/// Whether `build` belongs to the channel UOS_VERSION names: any for latest,
-/// official only for stable.
+/// Whether `build` belongs to the channel UOS_VERSION names: any for latest
+/// and live, official only for stable.
 fn in_channel(build: &Build, version: Option<&str>) -> bool {
     version != Some("stable") || build.channel == "official"
 }
@@ -318,6 +320,10 @@ mod tests {
         assert_eq!(choose(None, None, None, None).unwrap().version, "6.0.24");
         assert_eq!(
             choose(Some("latest"), None, None, None).unwrap().version,
+            "6.0.24"
+        );
+        assert_eq!(
+            choose(Some("live"), None, None, None).unwrap().version,
             "6.0.24"
         );
         assert_eq!(

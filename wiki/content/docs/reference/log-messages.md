@@ -17,7 +17,7 @@ Every setting is checked before anything changes, so these come first.
 | `error: UNIFIOS_FIREWALL is true or false, not "<value>"`, and the same for `UNIFIOS_ALLOW_8443`, `UNIFIOS_ALLOW_DOWNGRADE`, `UNIFIOS_ALLOW_DEVICE_LOSS` and `UNIFIOS_MANAGER` | |
 | `error: UOS_SYSTEM_IP "<value>" is not a host name or address` | only letters, digits, `.`, `-` and `:` are taken |
 | `error: UOS_UUID <value> is not a version 5 UUID` | |
-| `error: UOS_VERSION is latest, stable or a version such as 5.1.42: version <value>: <reason>` | |
+| `error: UOS_VERSION is latest, live, stable or a version such as 5.1.42: version <value>: <reason>` | |
 | `error: UniFi OS Server <version> is below 5.0.8: Builds before 5.0.8 carry ...` | an exact `UOS_VERSION` below the floor |
 | `error: no UniFi OS Server <version> for <platform> is known; known: <versions>; or give UOS_INSTALLER_URL` | the catalog has no such build for this platform |
 | `error: <host> is not one of Ubiquiti's download servers (fw-download.ubnt.com, fw-download.ui.com, dl.ui.com)` | `UOS_INSTALLER_URL` names another host |
@@ -38,6 +38,16 @@ Every setting is checked before anything changes, so these come first.
 | `error: the container shares the host's cgroup namespace but /sys/fs/cgroup is read-only; ...` | |
 | `error: /sys/fs/cgroup is <type>, not cgroup2; ...`, `error: this host uses cgroup v1, ...` | UniFi OS's systemd needs cgroup v2 |
 
+## The live lookup
+
+With `UOS_VERSION=live` ([How To Choose A Version](../../how-to/choose-a-version/#follow-ubiquitis-newest-release)).
+
+| Message | Meaning |
+|---|---|
+| `UOS_VERSION is live: Ubiquiti's release posts name UniFi OS Server <version>, newer than <version> in this image's catalog` | the start installs the release the posts name |
+| `UOS_VERSION is live: Ubiquiti's release posts name UniFi OS Server <version> as the newest, and this image's catalog lists <version>` | the start installs the catalog's newest |
+| `warning: UOS_VERSION is live, but Ubiquiti's release posts could not be read: <reason>`, followed by `warning: installing UniFi OS Server <version>, the newest this image's catalog lists, which may be older than Ubiquiti's newest release` and `warning: the next start looks the release posts up again` | the site, its script bundle or its API could not be reached or read |
+
 ## The adopted devices
 
 [How To Choose A Version](../../how-to/choose-a-version/#keep-a-usg-supported) explains the check these lines come from.
@@ -45,6 +55,7 @@ Every setting is checked before anything changes, so these come first.
 | Message | Meaning |
 |---|---|
 | `UniFi OS's update request is dropped: <reason>` | an update from UniFi OS's interface asked for a build that is pinned out, that the channel has caught up with, or that would drop an adopted device |
+| `UOS_VERSION is live, but this image's catalog does not record which UniFi Network UniFi OS Server <version> bundles, so it cannot be checked against <models>; keeping to this image's catalog, and UNIFIOS_ALLOW_DEVICE_LOSS=true installs <version> anyway` | a legacy gateway is adopted and the release posts named a build newer than the catalog's |
 | `the backup waiting to be imported, <path>, lists adopted <models>` | a `.unf` in `import`, or at `UNIFIOS_IMPORT_FILE`; `lists no adopted devices` when it has none |
 | `error: the backup waiting to be imported: read the backup <path>: <reason>` | the backup could not be read; replace it or remove it |
 | `error: /unifios/import holds <n> backups (<paths>); keep only the one to import` | |
