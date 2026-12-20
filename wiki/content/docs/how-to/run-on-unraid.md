@@ -1,0 +1,57 @@
+---
+title: How To Run On Unraid
+weight: 4
+---
+
+Install **unifios** from Community Apps. Its template fills in the settings below.
+
+## Template settings
+
+| Setting | Value |
+|---|---|
+| Repository | `markusmcnugen/unifios` |
+| Network type | Bridge |
+| Port 443, TCP | `11443` |
+| Port 8080, TCP | `8080` |
+| Port 3478, UDP | `3478` |
+| Port 10001, UDP | `10001` |
+| Path `/unifios` | `/mnt/user/appdata/unifios` |
+| Variable `UOS_SYSTEM_IP` | this server's address |
+| Variable `UOS_VERSION` | `latest` |
+
+Set `UOS_SYSTEM_IP` to this server's address. UniFi Network tells devices to inform there, and on the bridge they cannot reach the container's own address. Keep port 8080 at 8080 on the host, since devices are told to inform at port 8080. Unraid's own web interface takes 443, so UniFi OS's is published on 11443.
+
+The first start downloads UniFi OS Server, about 760 MB, checks it and unpacks it, which takes a few minutes; the container's log says when it starts UniFi OS. Then open `https://<server>:11443/` and set UniFi OS up.
+
+Every other variable is in [Environment Variables](../../reference/environment-variables/), and every port UniFi OS uses is in [Ports](../../reference/ports/). On the bridge, add the ports your devices and features use to the template.
+
+## Extra parameters
+
+The template sets **Extra Parameters**, shown in the advanced view, to:
+
+```text
+--hostname=unifios --restart=unless-stopped --stop-timeout=120 --cgroupns=private --cap-add=SYS_ADMIN --cap-add=NET_ADMIN --cap-add=NET_RAW --tmpfs=/run:exec --tmpfs=/run/lock --tmpfs=/tmp:exec
+```
+
+| Parameter | What it is for |
+|---|---|
+| `--cgroupns=private`, `--cap-add=SYS_ADMIN` | a cgroup tree of the container's own, which the start makes writable for systemd before it drops SYS_ADMIN ([How The Container Works](../../explanation/how-the-container-works/#a-start-step-by-step)) |
+| `--cap-add=NET_ADMIN`, `--cap-add=NET_RAW` | capabilities UniFi OS keeps; NET_ADMIN also lets the start write the firewall ([Security Model](../../explanation/security-model/)) |
+| `--tmpfs` | `/run`, `/run/lock` and `/tmp` in memory, as Podman mounts them for a container that runs systemd |
+| `--restart=unless-stopped` | an update, a restart or a reset asked for in UniFi OS ends the container, and this starts it again |
+| `--hostname=unifios` | a host name that stays the same when the container is recreated, where Docker's default is the container's ID |
+| `--stop-timeout=120` | two minutes for UniFi OS's databases to close when `docker stop` stops the container |
+
+Leave **Privileged** off; the container does not need it.
+
+## Stop timeouts
+
+Unraid stops containers with its own Docker container stop timeout, 10 seconds unless raised, in place of `--stop-timeout`, and force-stops any still running when it ends. Raise it to 120 seconds under **Settings > Docker**, in the advanced view, and raise the **Shutdown time-out** under **Settings > Disk Settings** past it, as Unraid's [Unclean shutdowns](https://docs.unraid.net/unraid-os/troubleshooting/common-issues/unclean-shutdowns/) page describes. What a stop that runs out of time can lose is in [How The Container Works](../../explanation/how-the-container-works/#a-stop-that-runs-out-of-time).
+
+## On br0
+
+On a custom network such as br0, the container has an address of its own on your LAN, and every port in [Ports](../../reference/ports/) answers there. Set **Network type** to br0, give the container a fixed IP address, and set `UOS_SYSTEM_IP` to that address.
+
+## Moving from the classic controller
+
+Before the first start, put a backup of the classic UniFi Network application, a `.unf` file, in `/mnt/user/appdata/unifios/import`. UniFi OS's setup offers to restore it. While the backup holds an adopted USG, or another gateway UniFi Network 11 no longer supports, the start installs a build that keeps it ([How To Choose A Version](../choose-a-version/#keep-a-usg-supported)).
