@@ -38,6 +38,13 @@ Every setting is checked before anything changes, so these come first.
 | `error: the container shares the host's cgroup namespace but /sys/fs/cgroup is read-only; ...` | |
 | `error: /sys/fs/cgroup is <type>, not cgroup2; ...`, `error: this host uses cgroup v1, ...` | UniFi OS's systemd needs cgroup v2 |
 
+## A reset from UniFi OS
+
+| Message | Meaning |
+|---|---|
+| `reset as UniFi OS asked: moved <n> folders and files to /unifios/reset-<date>-<time>; UniFi OS starts fresh` | a reset asked for in UniFi OS's interface: everything in appdata but `cache`, `import` and earlier resets is moved, and nothing is deleted |
+| `warning: UniFi OS asked for a reset, but it keeps its data in volumes of their own; empty them by hand to reset` | appdata is not a volume of its own, so nothing is moved |
+
 ## The live lookup
 
 With `UOS_VERSION=live` ([How To Choose A Version](../../how-to/choose-a-version/#follow-ubiquitis-newest-release)).
@@ -54,6 +61,8 @@ With `UOS_VERSION=live` ([How To Choose A Version](../../how-to/choose-a-version
 
 | Message | Meaning |
 |---|---|
+| `installing UniFi OS Server <version> because UniFi OS's update asked for it` | an update from UniFi OS's interface named a build newer than the channel's choice |
+| `UniFi OS asked for <version>, and <version> is as new; the request is done` | the channel has caught up with the build the update asked for |
 | `UniFi OS's update request is dropped: <reason>` | an update from UniFi OS's interface asked for a build that is pinned out, that the channel has caught up with, or that would drop an adopted device |
 | `UOS_VERSION is live, but this image's catalog does not record which UniFi Network UniFi OS Server <version> bundles, so it cannot be checked against <models>; keeping to this image's catalog, and UNIFIOS_ALLOW_DEVICE_LOSS=true installs <version> anyway` | a legacy gateway is adopted and the release posts named a build newer than the catalog's |
 | `the backup waiting to be imported, <path>, lists adopted <models>` | a `.unf` in `import`, or at `UNIFIOS_IMPORT_FILE`; `lists no adopted devices` when it has none |
