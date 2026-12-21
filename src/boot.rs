@@ -19,8 +19,9 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
+use crate::autoupdate;
 use crate::catalog::{self, Build};
-use crate::devices::{self, Limit};
+use crate::devices::{self, Limit, Record};
 use crate::error::{Context, Error, Result};
 use crate::system::{self, Mounts};
 use crate::unpack::{self, Rules};
@@ -1310,6 +1311,35 @@ fn keep_devices(
     }
 }
 
+/// The warning for a build whose UniFi Network no longer supports a gateway
+/// the record lists as seen but not adopted, naming the newest build that
+/// still supports it. Such a build is installed all the same.
+fn seen_warning(build: &Build, keep: &Keep<'_>, record: Option<&Record>) -> Result<Option<String>> {
+    let (Some(record), Some(network)) = (record, build.network.as_deref()) else {
+        return Ok(None);
+    };
+    let seen = devices::Adopted::Known {
+        models: record.seen.difference(&record.adopted).cloned().collect(),
+        from: "the device record".to_string(),
+    };
+    let Some(limit) = devices::limit(&seen)? else {
+        return Ok(None);
+    };
+    let below = catalog::version_key(&limit.below)?;
+    if catalog::network_key(network)? < below {
+        return Ok(None);
+    }
+    let keeper = match catalog::newest_keeping(keep.channel, &below, keep.last_run)? {
+        Some(keeper) => format!("UOS_VERSION={} keeps it supported", keeper.version),
+        None => "no build this image knows keeps it supported".to_string(),
+    };
+    Ok(Some(format!(
+        "warning: UniFi OS Server {} bundles UniFi Network {network}, which no longer supports the {} UniFi Network sees but has not adopted; {keeper}",
+        build.version,
+        limit.devices.join(", ")
+    )))
+}
+
 /// The appdata folder, the image's volume.
 pub const APPDATA: &str = "/unifios";
 
@@ -1356,6 +1386,24 @@ fn install_manager() -> Result<()> {
     }
     remove_any(wants)?;
     symlink(MANAGER_UNIT, wants).context(|| format!("enable {MANAGER_UNIT}"))
+}
+
+/// Installs the drop-in that runs `unifios network-auto-update` as root,
+/// its failure ignored, before each start of UniFi Core; removes it when
+/// UNIFIOS_ALLOW_DEVICE_LOSS is true.
+fn install_auto_update_check() -> Result<()> {
+    let drop_in = Path::new(autoupdate::DROP_IN);
+    if flag(ALLOW_DEVICE_LOSS)? {
+        return remove_any(drop_in);
+    }
+    if let Some(parent) = drop_in.parent() {
+        fs::create_dir_all(parent).context(|| format!("create {}", parent.display()))?;
+    }
+    fs::write(drop_in, auto_update_drop_in()).context(|| format!("write {}", autoupdate::DROP_IN))
+}
+
+fn auto_update_drop_in() -> String {
+    format!("[Service]\nExecStartPre=-+{OWN_DIR}/unifios network-auto-update\n")
 }
 
 const RELAY_UNIT: &str = "/etc/systemd/system/unifios-discovery-relay.service";
@@ -1494,6 +1542,10 @@ pub fn run() -> Result<Infallible> {
         appdata: &appdata,
     };
     let build = keep_devices(build, &channel_choice, asked(requested, live)?, &keep)?;
+    let record = devices::read_record(&devices::record_path(&appdata, &mounts))?;
+    if let Some(warning) = seen_warning(&build, &keep, record.as_ref())? {
+        log(&warning);
+    }
     check_downgrade(&last_run, &build.version, flag(ALLOW_DOWNGRADE)?)?;
     let from_5x = last_run_major(&last_run)?.is_some_and(|major| major < 6);
 
@@ -1533,6 +1585,7 @@ pub fn run() -> Result<Infallible> {
     guard_network()?;
     record_settings()?;
     install_manager()?;
+    install_auto_update_check()?;
     install_relay()?;
     install_task_limit()?;
     install_core_limit()?;
@@ -1869,6 +1922,48 @@ mod tests {
         let free = keep_devices(newer.clone(), &newer, Asked::Channel, &nothing).unwrap();
         assert_eq!(free.version, "9.9.9");
         fs::remove_dir_all(&appdata).unwrap();
+    }
+
+    #[test]
+    fn warns_of_a_build_that_drops_a_gateway_network_only_sees() {
+        let keep = Keep {
+            limit: None,
+            last_run: None,
+            channel: None,
+            allow_loss: false,
+            appdata: Path::new("/nonexistent"),
+        };
+        let seen = Record {
+            adopted: ["US8P60".to_string()].into(),
+            seen: ["UGW3".to_string(), "US8P60".to_string()].into(),
+        };
+        let newer = network_11_build();
+        let warning = seen_warning(&newer, &keep, Some(&seen)).unwrap().unwrap();
+        let below = catalog::version_key("11.0.0").unwrap();
+        let keeper = catalog::newest_keeping(None, &below, None)
+            .unwrap()
+            .unwrap();
+        assert!(warning.contains("the UGW3 UniFi Network sees but has not adopted"));
+        assert!(warning.ends_with(&format!(
+            "UOS_VERSION={} keeps it supported",
+            keeper.version
+        )));
+        let adopted = Record {
+            adopted: ["UGW3".to_string()].into(),
+            seen: ["UGW3".to_string()].into(),
+        };
+        assert_eq!(seen_warning(&newer, &keep, Some(&adopted)).unwrap(), None);
+        let kept = catalog::choose(Some("6.0.24"), None, None, None).unwrap();
+        assert_eq!(seen_warning(&kept, &keep, Some(&seen)).unwrap(), None);
+        assert_eq!(seen_warning(&newer, &keep, None).unwrap(), None);
+    }
+
+    #[test]
+    fn runs_the_auto_update_check_as_root_before_unifi_core() {
+        assert_eq!(
+            auto_update_drop_in(),
+            "[Service]\nExecStartPre=-+/.unifios/unifios network-auto-update\n"
+        );
     }
 
     #[test]

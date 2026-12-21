@@ -3,7 +3,10 @@
 //! reads them from Network's database while UniFi OS runs and keeps their
 //! models in a record beside last-run.json. A start reads that record, the
 //! devices in a backup waiting to be imported, and the newest automatic
-//! backup when there is no record.
+//! backup when there is no record. The record also lists the devices UniFi
+//! Core shows from Network's reports, adopted or not; those turn Network's
+//! Auto Update off (autoupdate.rs), and a start warns of a build whose
+//! Network drops one but still installs it.
 
 use std::collections::BTreeSet;
 use std::fs::{self, File};
@@ -11,17 +14,18 @@ use std::io::{self, BufReader, Read, Write};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::mpsc::Receiver;
 use std::time::SystemTime;
 
 use aws_lc_rs::cipher::{AES_128, DecryptingKey, DecryptionContext, UnboundCipherKey};
 use aws_lc_rs::iv::FixedLength;
 use flate2::read::GzDecoder;
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
 use crate::catalog;
 use crate::error::{Context, Error, Result};
 use crate::log;
+use crate::manager;
 use crate::system::Mounts;
 use crate::unfzip;
 use crate::zipread;
@@ -114,10 +118,20 @@ pub fn limit(adopted: &Adopted) -> Result<Option<Limit>> {
     }))
 }
 
-/// The record of the models UniFi Network has adopted.
-#[derive(Debug, Serialize, Deserialize, PartialEq)]
-struct Record {
-    adopted: BTreeSet<String>,
+/// The record of the models UniFi Network has adopted, and of those UniFi
+/// Core lists from Network's reports, adopted or not.
+#[derive(Debug, Default, Serialize, Deserialize, PartialEq)]
+pub struct Record {
+    pub adopted: BTreeSet<String>,
+    #[serde(default)]
+    pub seen: BTreeSet<String>,
+}
+
+impl Record {
+    /// The models adopted or seen.
+    pub fn known(&self) -> BTreeSet<String> {
+        self.adopted.union(&self.seen).cloned().collect()
+    }
 }
 
 /// Where the record is kept: in the appdata volume beside last-run.json, or in
@@ -130,24 +144,22 @@ pub fn record_path(appdata: &Path, mounts: &Mounts) -> PathBuf {
     }
 }
 
-/// The models the record lists, when there is a record.
-pub fn read_record(path: &Path) -> Result<Option<BTreeSet<String>>> {
+/// The record, when there is one.
+pub fn read_record(path: &Path) -> Result<Option<Record>> {
     match fs::read(path) {
         Ok(bytes) => {
             let record: Record =
                 serde_json::from_slice(&bytes).context(|| format!("parse {}", path.display()))?;
-            Ok(Some(record.adopted))
+            Ok(Some(record))
         }
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
         Err(error) => Err(Error::new(format!("{}: {error}", path.display()))),
     }
 }
 
-fn write_record(path: &Path, adopted: &BTreeSet<String>) -> Result<()> {
-    let bytes = serde_json::to_vec_pretty(&Record {
-        adopted: adopted.clone(),
-    })
-    .context(|| format!("write {}", path.display()))?;
+fn write_record(path: &Path, record: &Record) -> Result<()> {
+    let bytes =
+        serde_json::to_vec_pretty(record).context(|| format!("write {}", path.display()))?;
     let partial = path.with_extension("json.partial");
     fs::write(&partial, bytes).context(|| format!("write {}", partial.display()))?;
     fs::rename(&partial, path).context(|| format!("write {}", path.display()))
@@ -189,16 +201,69 @@ fn adopted_in_output(stdout: &str) -> Result<BTreeSet<String>> {
     Ok(models.into_iter().collect())
 }
 
-/// The adopted models in words, naming each that a UniFi Network version
-/// drops.
-fn describe(adopted: &BTreeSet<String>) -> String {
-    if adopted.is_empty() {
-        return "UniFi Network has adopted no devices".to_string();
+/// The models of the UniFi Network devices in UniFi Core's device list, an
+/// object with Network's devices listed under "network".
+fn seen_in(devices: &Value) -> Result<BTreeSet<String>> {
+    let Some(network) = devices.get("network") else {
+        return Ok(BTreeSet::new());
+    };
+    let list = network
+        .as_array()
+        .ok_or_else(|| Error::new("UniFi Core's device list for UniFi Network is not a list"))?;
+    let mut models = BTreeSet::new();
+    for device in list {
+        if device.get("source").and_then(Value::as_str) != Some("network") {
+            continue;
+        }
+        let model = device
+            .get("shortname")
+            .and_then(Value::as_str)
+            .or_else(|| device.get("model").and_then(Value::as_str));
+        if let Some(model) = model {
+            models.insert(model.to_string());
+        }
     }
-    let models: Vec<&str> = adopted.iter().map(String::as_str).collect();
-    let mut line = format!("UniFi Network has adopted {}", models.join(", "));
+    Ok(models)
+}
+
+/// The models UniFi Core lists from UniFi Network's reports, adopted or not,
+/// or None until Network has reported its devices since UniFi Core started.
+fn seen_by_unifi_core() -> Result<Option<BTreeSet<String>>> {
+    let applications = manager::internal("/applications")?;
+    let synced = applications.as_array().is_some_and(|list| {
+        list.iter().any(|application| {
+            application.get("name").and_then(Value::as_str) == Some("network")
+                && application
+                    .get("initialDeviceListSynced")
+                    .and_then(Value::as_bool)
+                    == Some(true)
+        })
+    });
+    if !synced {
+        return Ok(None);
+    }
+    seen_in(&manager::internal("/applications/devices")?).map(Some)
+}
+
+/// The record in words, naming each model a UniFi Network version drops.
+fn describe(record: &Record) -> String {
+    let mut line = if record.adopted.is_empty() {
+        "UniFi Network has adopted no devices".to_string()
+    } else {
+        let models: Vec<&str> = record.adopted.iter().map(String::as_str).collect();
+        format!("UniFi Network has adopted {}", models.join(", "))
+    };
+    let only_seen: Vec<&str> = record
+        .seen
+        .difference(&record.adopted)
+        .map(String::as_str)
+        .collect();
+    if !only_seen.is_empty() {
+        line.push_str(&format!(" and sees {}, not adopted", only_seen.join(", ")));
+    }
+    let known = record.known();
     for (model, version) in DROPPED {
-        if adopted.contains(model) {
+        if known.contains(model) {
             line.push_str(&format!(
                 "; UniFi Network {version} and later no longer support {model}"
             ));
@@ -207,37 +272,62 @@ fn describe(adopted: &BTreeSet<String>) -> String {
     line
 }
 
-/// Reads the adopted devices from UniFi Network's database into the record;
-/// returns them in words when they changed.
-pub fn refresh(record: &Path) -> Result<Option<String>> {
-    let adopted = read_database()?;
-    if read_record(record)?.as_ref() == Some(&adopted) {
-        return Ok(None);
-    }
-    write_record(record, &adopted)?;
-    Ok(Some(describe(&adopted)))
+/// A read of UniFi Network's devices into the record.
+pub struct Refresh {
+    pub record: Record,
+    /// The record in words, when it changed.
+    pub change: Option<String>,
 }
 
-/// Refreshes the record after each report on `reports`, once for any number
-/// that arrived while a read ran, until the sender is dropped.
-pub fn keep_record(record: &Path, reports: &Receiver<()>) {
-    while reports.recv().is_ok() {
-        while reports.try_recv().is_ok() {}
-        match refresh(record) {
-            Ok(Some(change)) => log(&format!("manager: {change}")),
-            Ok(None) => {}
-            Err(error) => log(&format!(
-                "manager: could not read UniFi Network's adopted devices: {error}"
-            )),
-        }
+fn seen_before(before: Option<&Record>) -> BTreeSet<String> {
+    match before {
+        Some(record) => record.seen.clone(),
+        None => BTreeSet::new(),
     }
+}
+
+/// Reads the adopted devices from UniFi Network's database into the record,
+/// and with `read_seen` the devices UniFi Core lists from Network's reports.
+/// The record keeps the seen devices it had without `read_seen`, until
+/// Network has reported its devices to UniFi Core, and when UniFi Core's
+/// list cannot be read.
+pub fn refresh(path: &Path, read_seen: bool) -> Result<Refresh> {
+    let adopted = read_database()?;
+    let before = read_record(path)?;
+    let listed = if read_seen {
+        seen_by_unifi_core()
+    } else {
+        Ok(None)
+    };
+    let seen = match listed {
+        Ok(Some(seen)) => seen,
+        Ok(None) => seen_before(before.as_ref()),
+        Err(error) => {
+            log(&format!(
+                "manager: could not read UniFi Core's device list: {error}"
+            ));
+            seen_before(before.as_ref())
+        }
+    };
+    let record = Record { adopted, seen };
+    if before.as_ref() == Some(&record) {
+        return Ok(Refresh {
+            record,
+            change: None,
+        });
+    }
+    write_record(path, &record)?;
+    Ok(Refresh {
+        change: Some(describe(&record)),
+        record,
+    })
 }
 
 /// Reads UniFi Network's adopted devices into the record once, as the UOS
 /// Server Manager's service stops while Network's database still runs.
 pub fn record_once(appdata: &Path) -> Result<()> {
     let record = record_path(appdata, &Mounts::read()?);
-    if let Some(change) = refresh(&record)? {
+    if let Some(change) = refresh(&record, false)?.change {
         log(&format!("manager: {change}"));
     }
     Ok(())
@@ -718,7 +808,7 @@ pub fn adopted_at_start(
     }
     let record = record_path(appdata, mounts);
     if let Some(recorded) = read_record(&record)? {
-        models.extend(recorded);
+        models.extend(recorded.adopted);
         from.push(record.display().to_string());
         return Ok(Adopted::Known {
             models,
@@ -971,7 +1061,11 @@ pub(crate) mod tests {
         assert!(models.contains("UGW3"));
         assert!(!scratch.exists());
 
-        write_record(&record_path(&appdata, &mounts), &BTreeSet::new()).unwrap();
+        let seen_only = Record {
+            adopted: BTreeSet::new(),
+            seen: ["UGW3".to_string()].into(),
+        };
+        write_record(&record_path(&appdata, &mounts), &seen_only).unwrap();
         let Adopted::Known { models, from } = read() else {
             panic!("the record was not read");
         };
@@ -1016,14 +1110,47 @@ pub(crate) mod tests {
         let dir = crate::scratch::folder("device-record");
         let path = dir.join("adopted-devices.json");
         assert_eq!(read_record(&path).unwrap(), None);
-        let models: BTreeSet<String> = ["UGW3"].map(String::from).into();
-        write_record(&path, &models).unwrap();
-        assert_eq!(read_record(&path).unwrap(), Some(models.clone()));
-        assert!(describe(&models).contains("no longer support UGW3"));
+        let record = Record {
+            adopted: ["US8P60"].map(String::from).into(),
+            seen: ["UGW3", "US8P60"].map(String::from).into(),
+        };
+        write_record(&path, &record).unwrap();
+        assert_eq!(read_record(&path).unwrap(), Some(record));
+        fs::write(&path, "{\n  \"adopted\": [\n    \"UGW3\"\n  ]\n}").unwrap();
+        let earlier = read_record(&path).unwrap().unwrap();
+        assert!(earlier.seen.is_empty());
+        assert!(earlier.known().contains("UGW3"));
         assert_eq!(
-            describe(&BTreeSet::new()),
+            describe(&Record {
+                adopted: ["US8P60"].map(String::from).into(),
+                seen: ["UGW3"].map(String::from).into(),
+            }),
+            "UniFi Network has adopted US8P60 and sees UGW3, not adopted; UniFi Network 11.0.0 and later no longer support UGW3"
+        );
+        assert_eq!(
+            describe(&Record::default()),
             "UniFi Network has adopted no devices"
         );
+    }
+
+    #[test]
+    fn reads_the_network_devices_unifi_core_lists() {
+        let list = serde_json::json!({
+            "unifiOS": [{"shortname": "UOSSERVER", "source": "unifiOS"}],
+            "network": [
+                {"model": "USG 3P", "shortname": "UGW3", "isManaged": false, "source": "network"},
+                {"model": "US8P60", "isManaged": true, "source": "network"},
+                {"model": "U6LR", "shortname": "UALR6", "source": "protect"}
+            ]
+        });
+        let seen = seen_in(&list).unwrap();
+        assert_eq!(seen, ["UGW3", "US8P60"].map(String::from).into());
+        assert!(
+            seen_in(&serde_json::json!({"unifiOS": []}))
+                .unwrap()
+                .is_empty()
+        );
+        assert!(seen_in(&serde_json::json!({"network": {}})).is_err());
     }
 
     #[test]

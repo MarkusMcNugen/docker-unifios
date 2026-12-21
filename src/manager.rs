@@ -12,7 +12,7 @@ use std::net::TcpStream;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Arc;
-use std::sync::mpsc::{self, Sender};
+use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread::sleep;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -25,7 +25,8 @@ use serde_json::{Value, json};
 use tungstenite::client::IntoClientRequest;
 use tungstenite::http::HeaderValue;
 
-use crate::devices;
+use crate::autoupdate;
+use crate::devices::{self, Record};
 use crate::error::{Context, Error, Result};
 use crate::legacy;
 use crate::log;
@@ -34,6 +35,7 @@ use crate::system::Mounts;
 use crate::ucp4::{self, Body, Decoder, Message};
 
 const TOKEN_URL: &str = "http://127.0.0.1:11081/api/supervisor/token";
+const INTERNAL_URL: &str = "http://127.0.0.1:11081/api";
 const SOCKET_URL: &str = "wss://127.0.0.1:11084/api/ws/supervisor";
 const SOCKET_ADDRESS: &str = "127.0.0.1:11084";
 const CERTIFICATE: &str = "/data/unifi-core/config/unifi-core.crt";
@@ -118,6 +120,18 @@ fn token() -> Result<String> {
         return Err(Error::new(format!("{TOKEN_URL} gave no token")));
     }
     Ok(token)
+}
+
+/// GETs `path` from UniFi Core's internal API on 127.0.0.1:11081, which the
+/// processes inside the console use without signing in.
+pub(crate) fn internal(path: &str) -> Result<Value> {
+    let url = format!("{INTERNAL_URL}{path}");
+    let mut response = ureq::get(&url).call().context(|| format!("fetch {url}"))?;
+    let text = response
+        .body_mut()
+        .read_to_string()
+        .context(|| format!("read {url}"))?;
+    serde_json::from_str(&text).context(|| format!("parse {url}"))
 }
 
 fn connect(token: &str) -> Result<Socket> {
@@ -464,10 +478,9 @@ fn respond(appdata: &Path, message: &Message) -> Result<Option<(Message, Then)>>
     }
 }
 
-/// Replies to UniFi Core until it closes the socket, and requests from
-/// `reports` a read of Network's adopted devices after each report on UniFi
-/// Network.
-fn serve(appdata: &Path, socket: &mut Socket, reports: &Sender<()>) -> Result<()> {
+/// Replies to UniFi Core until it closes the socket, and queues a check on
+/// `checks` after each report on UniFi Network and at the end of setup.
+fn serve(appdata: &Path, socket: &mut Socket, checks: &Sender<Check>) -> Result<()> {
     let mut decoder = Decoder::default();
     loop {
         let frame = socket
@@ -482,12 +495,8 @@ fn serve(appdata: &Path, socket: &mut Socket, reports: &Sender<()>) -> Result<()
             | tungstenite::Message::Frame(_) => continue,
         };
         for message in decoder.feed(&bytes)? {
-            if reports_network(&message) {
-                reports.send(()).map_err(|error| {
-                    Error::new(format!(
-                        "request a read of UniFi Network's adopted devices: {error}"
-                    ))
-                })?;
+            if starts_check(&message) {
+                queue_check(checks, Check::Devices)?;
             }
             if let Some((reply, then)) = respond(appdata, &message)? {
                 socket
@@ -505,19 +514,113 @@ fn serve(appdata: &Path, socket: &mut Socket, reports: &Sender<()>) -> Result<()
     }
 }
 
+/// What a check reads before it checks Network's Auto Update.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Check {
+    /// Network's devices, read into the record: UniFi Core reported on
+    /// Network, finished setup or connected.
+    Devices,
+    /// The record as it is: UniFi Core wrote its Auto Update settings.
+    Settings,
+}
+
+fn queue_check(checks: &Sender<Check>, check: Check) -> Result<()> {
+    checks
+        .send(check)
+        .map_err(|error| Error::new(format!("queue a check of {check:?}: {error}")))
+}
+
+/// Whether `message` reports a change to UniFi Network or the end of setup.
+fn starts_check(message: &Message) -> bool {
+    let field = |name: &str| message.header.get(name).and_then(Value::as_str);
+    reports_network(message)
+        || (field("type") == Some("event") && field("name") == Some("setupCompleted"))
+}
+
+fn read_or_log(record: &Path) -> Option<Record> {
+    match devices::read_record(record) {
+        Ok(found) => found,
+        Err(error) => {
+            log(&format!("manager: {error}"));
+            None
+        }
+    }
+}
+
+/// Runs the checks queued on `checks`, once for any number that arrived while
+/// one ran, until every sender is dropped: reads Network's devices into the
+/// record when one of them asks for it, then checks Network's Auto Update.
+fn run_checks(record: &Path, checks: &Receiver<Check>) {
+    let mut watch = autoupdate::Watch::default();
+    loop {
+        let mut read_devices = match checks.recv() {
+            Ok(check) => check == Check::Devices,
+            Err(error) => {
+                log(&format!("manager: checks of Auto Update end: {error}"));
+                return;
+            }
+        };
+        for next in checks.try_iter() {
+            read_devices |= next == Check::Devices;
+        }
+        let current = if read_devices {
+            match devices::refresh(record, true) {
+                Ok(refresh) => {
+                    if let Some(change) = refresh.change {
+                        log(&format!("manager: {change}"));
+                    }
+                    Some(refresh.record)
+                }
+                Err(error) => {
+                    log(&format!(
+                        "manager: could not read UniFi Network's adopted devices: {error}"
+                    ));
+                    read_or_log(record)
+                }
+            }
+        } else {
+            read_or_log(record)
+        };
+        let Some(current) = current else {
+            continue;
+        };
+        match watch.check(&current) {
+            Ok(Some(line)) => log(&format!("manager: {line}")),
+            Ok(None) => {}
+            Err(error) => log(&format!("manager: Auto Update for UniFi Network: {error}")),
+        }
+    }
+}
+
+/// Queues a settings check each time UniFi Core writes its Auto Update
+/// settings, watching again 5 s after a watch fails.
+fn watch_settings(checks: &Sender<Check>) {
+    loop {
+        match autoupdate::watch_config(|| queue_check(checks, Check::Settings)) {
+            Ok(never) => match never {},
+            Err(error) => log(&format!("manager: {error}")),
+        }
+        sleep(Duration::from_secs(5));
+    }
+}
+
 /// Connects to UniFi Core and serves it, connecting again whenever the
 /// socket closes or UniFi Core restarts with a new token. A thread of its own
-/// reads Network's adopted devices into the record when Network reports.
+/// runs the checks, and another queues one each time UniFi Core writes its
+/// Auto Update settings.
 pub fn run(appdata: PathBuf) -> Result<Infallible> {
     let record = devices::record_path(&appdata, &Mounts::read()?);
-    let (reports, received) = mpsc::channel();
-    let _reader = std::thread::spawn(move || devices::keep_record(&record, &received));
+    let (checks, queued) = mpsc::channel();
+    let _checker = std::thread::spawn(move || run_checks(&record, &queued));
+    let settings = checks.clone();
+    let _watcher = std::thread::spawn(move || watch_settings(&settings));
     loop {
         let outcome = token()
             .and_then(|token| connect(&token))
             .and_then(|mut socket| {
                 log("manager: connected to UniFi Core's supervisor socket");
-                serve(&appdata, &mut socket, &reports)
+                queue_check(&checks, Check::Devices)?;
+                serve(&appdata, &mut socket, &checks)
             });
         match outcome {
             Ok(()) => log("manager: UniFi Core closed the supervisor socket"),
@@ -592,6 +695,16 @@ mod tests {
             body: Body::Json(json!({"name": "network", "updates": {}})),
         };
         assert!(!reports_network(&request));
+        assert!(!starts_check(&request));
+        let named = |name: &str| Message {
+            header: json!({"id": "e2", "type": "event", "name": name, "timestamp": 1}),
+            body: Body::Json(json!({})),
+        };
+        assert!(starts_check(&named("setupCompleted")));
+        assert!(!starts_check(&named("systemState")));
+        assert!(starts_check(&event(
+            json!({"name": "network", "updates": {"initialDeviceListSynced": true}})
+        )));
     }
 
     #[test]

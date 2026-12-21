@@ -78,6 +78,8 @@ jobs:
         env:
           SECURITY_REPORTS: ${{ runner.temp }}/reports
         run: WORK_BASE="$RUNNER_TEMP" sh tools/zen3/first-boot.sh "$RUNNER_TEMP/source.tar.gz"
+      - name: Classic controller import
+        run: WORK_BASE="$RUNNER_TEMP" sh tools/zen3/classic-import.sh "$RUNNER_TEMP/source.tar.gz"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
@@ -164,6 +166,13 @@ jobs:
           labels: ${{ steps.meta.outputs.labels }}
           provenance: mode=max
           sbom: true
+      - name: GitHub release for the tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.tag.outputs.tag }}
+        run: |
+          gh release create "$TAG" --verify-tag --title "docker-unifios $TAG" \
+            --notes "Changes and known problems are in [CHANGELOG.md](https://github.com/$GITHUB_REPOSITORY/blob/$TAG/CHANGELOG.md). The image is [markusmcnugen/unifios:$TAG](https://hub.docker.com/r/markusmcnugen/unifios/tags) on Docker Hub."
 
   dockerhub:
     # Docker Hub's overview is the published tag's README, and its

@@ -17,14 +17,17 @@
 #   settings  setup finishes without a backup, and its owner signs in, uploads
 #             the backup and restores it as UniFi OS's backup settings do.
 # Each route checks that the restore brings back the network and the USG and
-# that the manager then records the USG. The owner's sign-in after a restore
+# that the manager then records the USG; then, with Auto Update for UniFi
+# Network turned on in UniFi Core's firmware.yaml, that the manager restarts
+# UniFi Core to turn it off again while UniFi Network keeps running. The owner's sign-in after a restore
 # during setup is reported in an INFO line, since setup's restore signs its
 # owner in through a UI account.
 # Prints PASS, FAIL and INFO lines; the containers, the test network, the
 # image and the work folder are removed on every exit path.
 # A wait that passes its bound is a FAIL: 600 s for the classic controller,
-# 1800 s for an unpack, 900 s for UniFi OS and for the restore, and 1800 s
-# for the owner's sign-in after setup on the settings route.
+# 1800 s for an unpack, 900 s for UniFi OS and for the restore, 1800 s for
+# the owner's sign-in after setup on the settings route, and 600 s for the
+# manager to turn Auto Update off.
 #
 # usage: sh classic-import.sh SOURCE.tar.gz [TO] [ROUTE]
 # ENGINE is podman (default) or docker; WORK_BASE is the folder the work
@@ -503,6 +506,50 @@ if record | grep -q '"UGW3"'; then
     result PASS "the manager records the restored USG" "$(record)"
 else
     result FAIL "the manager records the restored USG" "'$(record)' after $waited s"
+fi
+
+# UniFi Network's Auto Update is turned on in firmware.yaml, as UniFi OS's
+# Updates page turns it on. With the USG adopted, the manager restarts UniFi
+# Core, whose drop-in turns it off again, while UniFi Network keeps running.
+config=/data/unifi-core/config
+network_pid=$("$ENGINE" exec "$NAME" systemctl show -p MainPID --value unifi.service 2>/dev/null)
+"$ENGINE" exec "$NAME" cat "$config/firmware.yaml" >"$WORK/firmware.yaml" 2>/dev/null
+python3 -I -c '
+import sys
+kept, block = [], False
+for line in open(sys.argv[1]).read().splitlines():
+    if block and line.startswith(" "):
+        continue
+    block = line.split(":")[0] == "autoUpdate"
+    if not block:
+        kept.append(line)
+kept += ["autoUpdate:", "  schedule:", "    frequency: weekly", "    hour: 0", "    day: 0",
+         "  includeApplications: true", "  preferencesPrompt: null"]
+open(sys.argv[1], "w").write("\n".join(kept) + "\n")' "$WORK/firmware.yaml"
+"$ENGINE" exec -i "$NAME" sh -c "cat >$config/firmware.yaml.on && mv $config/firmware.yaml.on $config/firmware.yaml" <"$WORK/firmware.yaml"
+turned="" waited=0
+while [ "$waited" -lt 600 ]; do
+    turned=$("$ENGINE" exec "$NAME" journalctl -u unifios-manager --no-pager 2>/dev/null | grep 'restarted UniFi Core to turn Auto Update' | tail -n 1)
+    [ -n "$turned" ] && break
+    sleep 10
+    waited=$((waited + 10))
+done
+firmware=$("$ENGINE" exec "$NAME" grep 'includeApplications' "$config/firmware.yaml" 2>&1)
+prefs=$("$ENGINE" exec "$NAME" cat "$config/apps.userPrefs.yaml" 2>&1)
+if [ -n "$turned" ] && [ "$firmware" = "  includeApplications: false" ] \
+    && ! printf '%s\n' "$prefs" | grep -q '^  network:'; then
+    result PASS "the manager turns UniFi Network's Auto Update off again while the USG is adopted" "$turned"
+else
+    result FAIL "the manager turns UniFi Network's Auto Update off again while the USG is adopted" \
+        "'$turned' after $waited s; firmware '$firmware'; prefs '$(flat "$prefs")'; $("$ENGINE" exec "$NAME" journalctl -u unifi-core --no-pager 2>/dev/null | grep 'Auto Update for UniFi Network' | tail -n 1)"
+fi
+if [ -n "$turned" ]; then
+    after_pid=$("$ENGINE" exec "$NAME" systemctl show -p MainPID --value unifi.service 2>/dev/null)
+    if [ -n "$network_pid" ] && [ "$network_pid" != 0 ] && [ "$network_pid" = "$after_pid" ]; then
+        result PASS "UniFi Network keeps running while UniFi Core restarts" "main pid $network_pid"
+    else
+        result FAIL "UniFi Network keeps running while UniFi Core restarts" "main pid '$network_pid' before, '$after_pid' after"
+    fi
 fi
 
 echo "RESULT $FAILED failed"

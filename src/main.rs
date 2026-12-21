@@ -6,9 +6,13 @@
 //! OS's listeners on udp 10001, also run by systemd.
 //! `unifios record-devices` reads the devices UniFi Network has adopted into
 //! the record a start reads, as the manager's service stops.
+//! `unifios network-auto-update` turns UniFi OS's Auto Update for UniFi
+//! Network off before each start of UniFi Core while the record lists a
+//! gateway a later Network drops.
 //! `unifios verify INSTALLER WORKDIR` checks an installer's archive, its
 //! CRCs and every image blob's digest without installing anything.
 
+mod autoupdate;
 mod boot;
 mod catalog;
 mod debian;
@@ -164,9 +168,13 @@ fn main() -> ExitCode {
         }
         Some("relay") => relay::run().map(|never| match never {}),
         Some("record-devices") => devices::record_once(Path::new(boot::APPDATA)),
+        Some("network-auto-update") => {
+            autoupdate::before_core(Path::new(boot::APPDATA));
+            Ok(())
+        }
         Some("verify") => verify(&args[1..]),
         Some(other) => Err(Error::new(format!(
-            "unknown command {other}; commands: boot, manager, relay, record-devices, verify"
+            "unknown command {other}; commands: boot, manager, relay, record-devices, network-auto-update, verify"
         ))),
     };
     match result {

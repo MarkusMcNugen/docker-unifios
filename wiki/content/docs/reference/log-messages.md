@@ -73,6 +73,7 @@ With `UOS_VERSION=live` ([How To Choose A Version](../../how-to/choose-a-version
 | `no device record yet; the newest automatic backup, <path>, lists adopted <models>` | the first start without `adopted-devices.json` on data UniFi Network has used |
 | `warning: UniFi Network's adopted devices are not known: there is no record at <path>, and <reason>; until the UOS Server Manager has read them, a build whose UniFi Network drops UGW3, UGW4, UGW8, UGWXG is skipped or refused` | neither a record nor an automatic backup could be read |
 | `<source> lists the adopted <models>, which UniFi Network <version> and later no longer support` | a legacy gateway is adopted |
+| `warning: UniFi OS Server <version> bundles UniFi Network <version>, which no longer supports the <models> UniFi Network sees but has not adopted; UOS_VERSION=<version> keeps it supported` | The build is installed all the same. The line ends `no build this image knows keeps it supported` when none does. |
 | `staying at UniFi OS Server <version>, the newest whose UniFi Network still supports them: UniFi OS Server <version> bundles UniFi Network <version>, which no longer supports the adopted <models>; UNIFIOS_ALLOW_DEVICE_LOSS=true installs <version> anyway` | `latest`, `stable` or an update from UniFi OS's interface would have dropped the gateway |
 | `error: UniFi OS Server <version> bundles UniFi Network <version>, which no longer supports the adopted <models>, and that cannot be undone; set UOS_VERSION to <version>, the newest that keeps them, or UNIFIOS_ALLOW_DEVICE_LOSS=true to install it anyway` | an exact `UOS_VERSION` |
 | `warning: UniFi OS Server <version> bundles UniFi Network <version>, which no longer supports the adopted <models>; installing it because UNIFIOS_ALLOW_DEVICE_LOSS is true` | |
@@ -163,9 +164,13 @@ The UOS Server Manager and the discovery relay write to the journal inside the c
 |---|---|
 | `manager: connected to UniFi Core's supervisor socket` | |
 | `manager: UniFi Core closed the supervisor socket` | |
-| `manager: <reason>` | the manager could not connect to UniFi Core, or the connection broke |
-| `manager: UniFi Network has adopted <models>` | the adopted devices changed, or were read the first time; for a legacy gateway, `; UniFi Network 11.0.0 and later no longer support <model>` follows, and with none, `UniFi Network has adopted no devices` |
+| `manager: <reason>` | The manager could not connect to UniFi Core, or the connection broke, or it could not watch UniFi Core's config folder. |
+| `manager: UniFi Network has adopted <models>` | The devices changed, or were read the first time. ` and sees <models>, not adopted` follows for devices UniFi Core lists from Network's reports that Network has not adopted, and for a legacy gateway, `; UniFi Network 11.0.0 and later no longer support <model>`; with none, the line is `UniFi Network has adopted no devices`. |
 | `manager: could not read UniFi Network's adopted devices: <reason>` | the record keeps what it had |
+| `manager: could not read UniFi Core's device list: <reason>` | The record keeps the devices it had as seen. |
+| `manager: restarted UniFi Core to turn Auto Update for UniFi Network off, since UniFi Network <version> and later no longer support the <models> it sees or has adopted` | Auto Update for UniFi Network was on in UniFi OS ([How To Choose A Version](../../how-to/choose-a-version/#keep-a-usg-supported)). |
+| `manager: Auto Update for UniFi Network: <reason>` | The manager could not check Auto Update or restart UniFi Core. After a restart that failed or left Auto Update on, it restarts UniFi Core for this again only once the container starts again. |
+| `manager: checks of Auto Update end: <reason>` | The manager no longer checks Auto Update until it starts again. |
 | `manager: setup's legacy import has the UniFi Network <version> backup <path>` | setup requested the backup waiting to be imported, which now waits where setup restores it from |
 | `manager: <path> is removed, since UniFi OS has its own copy` | the backup was in `import` |
 | `manager: <path> stays, since UNIFIOS_IMPORT_FILE names it` | |
@@ -175,3 +180,10 @@ The UOS Server Manager and the discovery relay write to the journal inside the c
 | `manager: added the image's state and journal to the support file in <path>` | UniFi OS built a support file, and the manager added its `unifios` folder ([How The Container Works](../../explanation/how-the-container-works/#while-it-runs)) |
 | `manager: exportSupportData: <reason>` | what the manager could not add; the support file has UniFi OS's own data and every file the manager could add |
 | `relay: device discovery arriving on udp 10002 goes on to 127.255.255.255:10001` | the relay is listening |
+
+Before each start of UniFi Core, unless `UNIFIOS_ALLOW_DEVICE_LOSS` is true, `unifios network-auto-update` runs and writes to UniFi Core's journal: `docker exec <container> journalctl -u unifi-core`.
+
+| Message | Meaning |
+|---|---|
+| `unifios: Auto Update for UniFi Network is turned off, since UniFi Network <version> and later no longer support the <models> it sees or has adopted` | `adopted-devices.json` lists a legacy gateway, and Auto Update for UniFi Network was on. |
+| `unifios: warning: Auto Update for UniFi Network is left as it is: <reason>` | UniFi Core starts all the same. |

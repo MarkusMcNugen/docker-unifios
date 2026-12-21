@@ -24,7 +24,7 @@ The image contains no Ubiquiti code. UniFi OS runs under systemd with SYS_ADMIN 
 - Ubiquiti's installer is downloaded once, checked against the SHA-256 Ubiquiti publishes beside it, then unpacked with every ZIP entry's CRC and every image layer's digest checked. A cached installer that no longer matches is downloaded again.
 - An nftables firewall inside the container lets in the ports Ubiquiti's installer publishes, the web interface and device discovery, and drops the rest. Host networking, which UniFi OS cannot run on, is refused at start.
 - A 5.x install recreated with a 6.x build has UniFi Network's data moved to where 6.x keeps it, as Ubiquiti's installer does.
-- While a USG or another gateway UniFi Network 11 no longer supports is adopted, UniFi Network stays below 11; an exact build that would drop it is refused unless `UNIFIOS_ALLOW_DEVICE_LOSS=true`.
+- While a USG or another gateway UniFi Network 11 no longer supports is adopted, UniFi Network stays below 11; an exact build that would drop it is refused unless `UNIFIOS_ALLOW_DEVICE_LOSS=true`. While Network sees or has adopted one, UniFi OS's Auto Update for Network is turned off.
 - A UniFi Network backup put in the appdata volume's `import` folder before the first start is offered to UniFi OS setup signed in to a UI account, which restores it; with a local account, UniFi OS's backups restore it after setup.
 - UniFi OS's systemd runs without SYS_ADMIN, which the start uses once to make the container's cgroup tree writable. Only sudo and D-Bus's helper keep setuid bits, and Debian's daily apt timers are masked.
 - UniFi OS's data and the installer cache are kept in one appdata folder, across restarts, recreates and updates. Each install has a machine ID of its own.
@@ -63,7 +63,7 @@ Two other UniFi OS Server images are in Unraid's Community Apps. Their own repos
 | Firewall in the container | Opens only the ports Ubiquiti publishes. | None. | None. |
 | A UniFi OS update from its web interface | Installed by the next start. | Not possible in a container; a new image brings it. | A new image tag brings it; `latest` follows Ubiquiti's newest release. |
 | Moving from the classic controller | Setup offers the `.unf` put in `import`, or it is restored after setup; both are tested with a backup from UniFi Network 7.2.92. | Not covered in its README. | Restored after setup, on UniFi OS's Backups tab. |
-| An adopted USG | UniFi Network stays below 11, which no longer supports it. | Its current images have UniFi Network 11. | Not covered in its docs. |
+| An adopted USG | UniFi Network stays below 11, which no longer supports it, and Auto Update for Network is turned off. | Its current images have UniFi Network 11. | Not covered in its docs. |
 | 5.x data on a 6.x build | Moved to where 6.x keeps it, as Ubiquiti's installer does. | Linked in place; nothing is moved. | Refused; a backup is restored into new volumes. |
 | Debian security updates | Each build's tested updates, installed before UniFi OS starts. | Ubiquiti's packages as shipped. | Ubiquiti's packages; fixes come with Ubiquiti's releases. |
 | Architectures | Only `linux/amd64`. | Only `linux/amd64`. | Both `linux/amd64` and `linux/arm64`. |
@@ -89,7 +89,7 @@ Two other UniFi OS Server images are in Unraid's Community Apps. Their own repos
 | `UNIFIOS_ALLOW_8443` | `false` | Set to `true` to open TCP 8443, UniFi Network's own web port. |
 | `UNIFIOS_FIREWALL` | `true` | Set to `false` to start UniFi OS without the firewall. |
 | `UNIFIOS_ALLOW_DOWNGRADE` | `false` | Set to `true` to install an older build over data a newer one has run on. |
-| `UNIFIOS_ALLOW_DEVICE_LOSS` | `false` | Set to `true` to install a build whose UniFi Network no longer supports an adopted device, such as a USG. |
+| `UNIFIOS_ALLOW_DEVICE_LOSS` | `false` | Set to `true` to install a build whose UniFi Network no longer supports an adopted device, such as a USG, and to leave Auto Update for Network as set in UniFi OS. |
 | `UNIFIOS_IMPORT_FILE` | | A UniFi Network backup elsewhere than `/unifios/import`, which each start reads and setup signed in to a UI account offers to restore. |
 | `UNIFIOS_MANAGER` | `true` | Set to `false` to leave out the UOS Server Manager, which runs the updates, resets and restarts asked for in UniFi OS, offers setup the backup, keeps the adopted-device record and adds the image's state to support files. |
 | `UNIFIOS_DEBIAN_UPDATES` | `tested` | Which Debian security updates are installed: `tested`, the ones tested with each build; `none`, Ubiquiti's packages as shipped; `latest`, Debian's newest fixes at each start. |

@@ -29,13 +29,16 @@ The new container's first start takes the installer from `cache/installers` when
 
 ## Keep a USG supported
 
-UniFi Core, UniFi OS's own service, lists four gateways as legacy: the models UGW3 (the USG), UGW4, UGW8 and UGWXG. While one is adopted, it blocks updates to UniFi Network 11.0.0 or later, and so does the image, since a Network that has run version 11 cannot go back:
+UniFi Core, UniFi OS's own service, lists four gateways as legacy: the models UGW3 (the USG), UGW4, UGW8 and UGWXG. While one is adopted, it refuses updates to UniFi Network 11.0.0 or later. A Network that has run version 11 cannot go back, so the image also stops Network 11 from arriving:
 
-- With `latest`, `live` or `stable`, a start installs the newest build of that choice whose UniFi Network still supports the adopted gateway, and the log names that build and the gateway.
-- An exact `UOS_VERSION` whose UniFi Network drops it stops the start before anything is installed, naming the newest build that keeps it.
-- Setting `UNIFIOS_ALLOW_DEVICE_LOSS=true` installs the build anyway, with a warning in the log.
+- With `latest`, `live` or `stable`, a start installs the newest build of that choice whose UniFi Network still supports an adopted gateway, and the log names that build and the gateway.
+- An exact `UOS_VERSION` whose UniFi Network drops an adopted gateway stops the start before anything is installed, naming the newest build that keeps it.
+- While UniFi Network sees or has adopted one of the four, UniFi OS's Auto Update for UniFi Network is turned off. UniFi Core's refusal counts only adopted gateways, so a USG restored after setup could otherwise be lost to Network's weekly update first.
+- Setting `UNIFIOS_ALLOW_DEVICE_LOSS=true` installs such a build anyway, with a warning in the log, and leaves Auto Update as it is set in UniFi OS.
 
-The UOS Server Manager reads the adopted devices from UniFi Network's database each time Network reports a change and as the container stops, and keeps their models in `adopted-devices.json` in the appdata volume. A start without that file, such as the first one after an older image, reads the newest of Network's automatic backups; with neither, it keeps UniFi Network below 11 until the manager has read the devices.
+The UOS Server Manager reads the adopted devices from UniFi Network's database each time Network reports a change and as the container stops, and with each report the devices UniFi Core lists from Network's reports, adopted or not. It keeps their models in `adopted-devices.json` in the appdata volume. A start without that file, such as the first one after an older image, reads the newest of Network's automatic backups; with neither, it keeps UniFi Network below 11 until the manager has read the devices. A gateway Network sees but has not adopted does not stop a build that drops it; the start logs a warning naming the newest build that keeps it.
+
+Auto Update is turned off before each start of UniFi Core. While UniFi OS runs, the manager restarts UniFi Core to turn it off whenever it finds it on, once setup has finished and no application is installing or updating. The other applications keep updating on UniFi OS's schedule, as UniFi OS's Updates page leaves them when Network's Auto Update is turned off there.
 
 To restore a backup into a new container, such as one from a UniFi Network Application installed on its own, put the `.unf` in the appdata volume's `import` folder, or name it with `UNIFIOS_IMPORT_FILE`, before the first start. The start reads the devices the backup lists and installs a build that keeps them. Signed in to a UI account, UniFi OS Server 6.0.24's setup then offers the backup on its Import Your Existing UniFi Network step, whose Finish restores the backup's UniFi Network data; Continue Without Importing leaves it out. After Finish, signing in with the owner named in setup can be refused for some minutes while UniFi OS finishes the import; in tests it worked within 20 minutes.
 
