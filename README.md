@@ -62,6 +62,8 @@ Two other UniFi OS Server images are in Unraid's Community Apps. Their own repos
 | The cgroup namespace | Its own, private to the container. | The host's, with the host's cgroup tree writable. | The host's, with `/sys/fs/cgroup` mounted read-write. |
 | Firewall in the container | Opens only the ports Ubiquiti publishes. | None. | None. |
 | A UniFi OS update from its web interface | Installed by the next start. | Not possible in a container; a new image brings it. | A new image tag brings it; `latest` follows Ubiquiti's newest release. |
+| Moving from the classic controller | Setup offers the `.unf` put in `import`, or it is restored after setup; both are tested with a backup from UniFi Network 7.2.92. | Not covered in its README. | Restored after setup, on UniFi OS's Backups tab. |
+| An adopted USG | UniFi Network stays below 11, which no longer supports it. | Its current images have UniFi Network 11. | Not covered in its docs. |
 | 5.x data on a 6.x build | Moved to where 6.x keeps it, as Ubiquiti's installer does. | Linked in place; nothing is moved. | Refused; a backup is restored into new volumes. |
 | Debian security updates | Each build's tested updates, installed before UniFi OS starts. | Ubiquiti's packages as shipped. | Ubiquiti's packages; fixes come with Ubiquiti's releases. |
 | Architectures | Only `linux/amd64`. | Only `linux/amd64`. | Both `linux/amd64` and `linux/arm64`. |
