@@ -3,7 +3,7 @@ name: Release
 # Refreshes, tests and publishes the image. Every day the catalog is read
 # again from Ubiquiti's release posts, and every Monday the tested Debian
 # snapshot is rebuilt too. When either changed, or on a manual run, the
-# refreshed tree is tested on the self-hosted zen3 runner, then committed,
+# refreshed tree is tested on GitHub's Ubuntu runner, then committed,
 # tagged with the date and published. A run that changed nothing publishes
 # nothing.
 on:
@@ -50,15 +50,12 @@ jobs:
           path: catalog/
           retention-days: 7
 
-  # The self-hosted runner on zen3 takes only this workflow's scheduled and
-  # manual runs; the repository keeps every outside pull request's workflow
-  # waiting until the owner approves it. Each step takes zen3 alone through
-  # zen3_lease.py, which waits for any run already there and starts nothing
-  # beside it.
+  # GitHub's own Ubuntu runner tests the refreshed tree, each script in a
+  # folder of its own under the runner's temporary folder.
   test:
     needs: refresh
     if: needs.refresh.outputs.changed == 'true' || github.event_name == 'workflow_dispatch'
-    runs-on: [self-hosted, zen3]
+    runs-on: ubuntu-24.04
     timeout-minutes: 360
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -74,13 +71,13 @@ jobs:
           git archive --format=tar.gz "$(git write-tree)" >"$RUNNER_TEMP/source.tar.gz"
           sha256sum "$RUNNER_TEMP/source.tar.gz"
       - name: Build test
-        run: python3 "$HOME/zen3_lease.py" run --who github-release-build -- sh tools/zen3/build-test.sh "$RUNNER_TEMP/source.tar.gz"
+        run: WORK_BASE="$RUNNER_TEMP" sh tools/zen3/build-test.sh "$RUNNER_TEMP/source.tar.gz"
       - name: Static checks
-        run: python3 "$HOME/zen3_lease.py" run --who github-release-static -- sh tools/security/static.sh "$RUNNER_TEMP/source.tar.gz"
+        run: WORK_BASE="$RUNNER_TEMP" sh tools/security/static.sh "$RUNNER_TEMP/source.tar.gz"
       - name: First boot with the security scans
         env:
           SECURITY_REPORTS: ${{ runner.temp }}/reports
-        run: python3 "$HOME/zen3_lease.py" run --who github-release-first-boot -- sh tools/zen3/first-boot.sh "$RUNNER_TEMP/source.tar.gz"
+        run: WORK_BASE="$RUNNER_TEMP" sh tools/zen3/first-boot.sh "$RUNNER_TEMP/source.tar.gz"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:

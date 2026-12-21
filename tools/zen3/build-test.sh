@@ -7,17 +7,17 @@
 # come out statically linked. Each step prints `STEP <name> ok` or
 # `STEP <name> FAILED`, and the closing `RESULT rc=0` means every step
 # passed. The source tarball given as $1 is unpacked into a folder of its
-# own under /data, removed on every exit path.
+# own under WORK_BASE (default /data), removed on every exit path.
 #
 # usage: sh build-test.sh SOURCE.tar.gz
 set -u
 TARBALL=${1:?usage: sh build-test.sh SOURCE.tar.gz}
-WORK=/data/unifios-build-$$
+WORK=${WORK_BASE:-/data}/unifios-build-$$
 IMAGE=docker.io/library/rust:1.100.0-alpine3.24@sha256:8d0e82abfdf9a38071e07cabc5afba4ddbe077631a80e4e742a760c38beadc33
 
 cleanup() {
-    podman unshare rm -rf "/data/unifios-build-$$" 2>/dev/null
-    rm -rf "/data/unifios-build-$$" 2>/dev/null
+    podman unshare rm -rf "$WORK" 2>/dev/null
+    rm -rf "$WORK" 2>/dev/null
     echo "cleanup done"
 }
 trap cleanup EXIT
