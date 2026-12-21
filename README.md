@@ -57,6 +57,7 @@ Two other UniFi OS Server images are in Unraid's Community Apps. Their own repos
 | | This image | [kronflux/docker-unifi-os-server](https://github.com/kronflux/docker-unifi-os-server) | [Gill-Bates/unifi-os-server](https://github.com/Gill-Bates/unifi-os-server) |
 |---|---|---|---|
 | Ubiquiti's software | Downloaded from Ubiquiti on the first start; the image has none of it. | Built into the image from Ubiquiti's installer. | Built into the image from Ubiquiti's installer. |
+| Release candidates | Offered: `latest` includes them, and `stable` takes official releases only. | Official releases only, from Ubiquiti's firmware API. | Stable releases only, from Ubiquiti's download API. |
 | Installer check | Ubiquiti's SHA-256, at every download. | Ubiquiti's SHA-256, when the image is built. | No hash check in its build scripts. |
 | The cgroup namespace | Its own, private to the container. | The host's, with the host's cgroup tree writable. | The host's, with `/sys/fs/cgroup` mounted read-write. |
 | Firewall in the container | Opens only the ports Ubiquiti publishes. | None. | None. |
