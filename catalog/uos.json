@@ -1,6 +1,7 @@
 {
   "floor": {
     "version": "5.1.37",
+    "bulletin": 67,
     "reason": "Builds before 5.1.37 are vulnerable to the authentication bypass in Security Advisory Bulletin 067 (5.1.21 and earlier), the command injection, path traversal and SQL injection in Bulletin 066 (5.1.15 and earlier), and the login bypass to remote command execution in Bulletin 064, CVE-2026-34908, CVE-2026-34909 and CVE-2026-34910 (before 5.0.8)."
   },
   "builds": [

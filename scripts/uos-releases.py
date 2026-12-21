@@ -12,9 +12,15 @@ server, and the SHA-256 Ubiquiti publishes beside it. A post whose stage is
 unknown or whose Linux installers or checksums are missing stops the run.
 The catalog's floor is kept, and builds below it are left out.
 
+The floor's bulletin is the newest Security Advisory Bulletin it accounts
+for. A newer bulletin whose post names UniFi OS Server stops the run before
+the catalog is written, naming the bulletin, so that a person reads it and
+sets the floor and its bulletin.
+
 Exit status: 0 when the catalog was written or this text printed for -h,
 1 when the catalog's floor or a post could not be read, 2 when no connection
-to Ubiquiti's servers could be made.
+to Ubiquiti's servers could be made, 3 when a newer bulletin names UniFi OS
+Server.
 """
 
 import json
@@ -37,6 +43,7 @@ STAGES = {"GA": "official", "RC": "release-candidate"}
 PLATFORMS = {"linux-x64": re.compile(r"-linux-x64-"), "linux-arm64": re.compile(r"-linux-arm64-")}
 PLACEHOLDER = re.compile(r"\$\{\w+\}")
 SHA256 = re.compile(r"[0-9a-f]{64}")
+BULLETIN = "Security Advisory Bulletin"
 
 
 class Unreachable(Exception):
@@ -139,6 +146,30 @@ def bundled_network(url, size):
     raise ValueError(f"{url}: {name} lists no unifi package")
 
 
+def bulletins_naming_uos(api, after):
+    """The Security Advisory Bulletins numbered above `after` whose posts
+    name UniFi OS Server, as (number, address), lowest first."""
+    posts, offset = [], 0
+    while True:
+        page = api.call("GetReleases", {"limit": 50, "offset": offset, "searchTerm": BULLETIN, "sortBy": "LATEST"})
+        items = page["releases"]["items"]
+        posts += [p for p in items if str(p.get("title", "")).startswith(BULLETIN)]
+        offset += len(items)
+        if not items or offset >= page["releases"]["totalCount"]:
+            break
+    naming = []
+    for post in posts:
+        number = str(post.get("version", ""))
+        if not number.isdigit():
+            raise ValueError(f"the post {post.get('title')!r} gives no bulletin number: {number!r}")
+        if int(number) <= after:
+            continue
+        release = api.call("GetRelease", {"id": post["id"]})["release"]
+        if "UniFi OS Server" in json.dumps(release):
+            naming.append((int(number), f"{SITE}/{post['slug']}/{post['id']}"))
+    return sorted(naming)
+
+
 def builds(api):
     posts, offset = [], 0
     while True:
@@ -185,17 +216,27 @@ def main(argv):
     try:
         with open(target, encoding="utf-8") as current:
             floor = json.load(current)["floor"]
+        if not isinstance(floor["bulletin"], int):
+            raise ValueError(f"floor.bulletin is {floor['bulletin']!r}, not a number")
     except (OSError, ValueError, KeyError) as error:
         print(f"could not read the floor from {target}: {error}", file=sys.stderr, flush=True)
         return 1
     try:
-        found = builds(Api(bundle_text()))
+        api = Api(bundle_text())
+        naming = bulletins_naming_uos(api, floor["bulletin"])
+        found = [] if naming else builds(api)
     except Unreachable as error:
         print(f"could not connect to Ubiquiti's servers: {error}", file=sys.stderr, flush=True)
         return 2
     except (ValueError, KeyError, TypeError, struct.error, zlib.error) as error:
         print(f"could not read the release posts: {error}", file=sys.stderr, flush=True)
         return 1
+    if naming:
+        for number, address in naming:
+            print(f"{BULLETIN} {number:03d} names UniFi OS Server: {address}", file=sys.stderr, flush=True)
+        print(f"read each one, raise the floor in {target} when it names builds above the floor's,"
+              f" and set floor.bulletin to {naming[-1][0]}", file=sys.stderr, flush=True)
+        return 3
     if not found:
         print("no UniFi OS Server release posts were found", file=sys.stderr, flush=True)
         return 1

@@ -20,7 +20,7 @@ The image contains no Ubiquiti code. UniFi OS runs under systemd with SYS_ADMIN 
 ## Features
 
 - The newest UniFi OS Server by default, release candidates included. `UOS_VERSION=stable` installs Ubiquiti's newest official release, and an exact version pins one.
-- No build below 5.1.37, the first fixed against every flaw Ubiquiti's Security Advisory Bulletins 064, 066 and 067 list for UniFi OS Server, among them a login bypass to remote command execution and two authentication bypasses.
+- No build below 5.1.37, the first fixed against every flaw Ubiquiti's Security Advisory Bulletins 064, 066 and 067 list for UniFi OS Server, among them a login bypass to remote command execution and two authentication bypasses. A newer bulletin that names UniFi OS Server stops the daily release until the floor is set from it.
 - Ubiquiti's installer is downloaded once, checked against the SHA-256 Ubiquiti publishes beside it, then unpacked with every ZIP entry's CRC and every image layer's digest checked. A cached installer that no longer matches is downloaded again.
 - An nftables firewall inside the container lets in the ports Ubiquiti's installer publishes, the web interface and device discovery, and drops the rest. Host networking, which UniFi OS cannot run on, is refused at start.
 - A 5.x install recreated with a 6.x build has UniFi Network's data moved to where 6.x keeps it, as Ubiquiti's installer does.
