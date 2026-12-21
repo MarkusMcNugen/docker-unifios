@@ -16,18 +16,19 @@
 #             that stays in the account until it is removed there;
 #   settings  setup finishes without a backup, and its owner signs in, uploads
 #             the backup and restores it as UniFi OS's backup settings do.
-# Each route checks that the restore brings back the network and the USG and
-# that the manager then records the USG; then, with Auto Update for UniFi
-# Network turned on in UniFi Core's firmware.yaml, that the manager restarts
-# UniFi Core to turn it off again while UniFi Network keeps running. The owner's sign-in after a restore
+# Each route checks that the restore brings back the network and the USG,
+# that the manager then records the USG and has Auto Update for UniFi
+# Network off, and, with Auto Update turned on again in UniFi Core's
+# firmware.yaml, that the manager restarts UniFi Core to turn it off while
+# UniFi Network keeps running. The owner's sign-in after a restore
 # during setup is reported in an INFO line, since setup's restore signs its
 # owner in through a UI account.
 # Prints PASS, FAIL and INFO lines; the containers, the test network, the
 # image and the work folder are removed on every exit path.
 # A wait that passes its bound is a FAIL: 600 s for the classic controller,
 # 1800 s for an unpack, 900 s for UniFi OS and for the restore, 1800 s for
-# the owner's sign-in after setup on the settings route, and 600 s for the
-# manager to turn Auto Update off.
+# the owner's sign-in after setup on the settings route, and 600 s each time
+# the manager is to turn Auto Update off.
 #
 # usage: sh classic-import.sh SOURCE.tar.gz [TO] [ROUTE]
 # ENGINE is podman (default) or docker; WORK_BASE is the folder the work
@@ -508,10 +509,31 @@ else
     result FAIL "the manager records the restored USG" "'$(record)' after $waited s"
 fi
 
-# UniFi Network's Auto Update is turned on in firmware.yaml, as UniFi OS's
-# Updates page turns it on. With the USG adopted, the manager restarts UniFi
-# Core, whose drop-in turns it off again, while UniFi Network keeps running.
+# Setup's restore turns UniFi Network's Auto Update on; with the USG
+# recorded, the manager restarts UniFi Core, whose drop-in turns it off. Then
+# Auto Update is turned on again in firmware.yaml, as UniFi OS's Updates page
+# turns it on, and the manager must turn it off again while UniFi Network
+# keeps running.
 config=/data/unifi-core/config
+# restarts: the manager's journal lines for a restart that turned it off.
+restarts() {
+    "$ENGINE" exec "$NAME" journalctl -u unifios-manager --no-pager 2>/dev/null | grep 'restarted UniFi Core to turn Auto Update'
+}
+# included: firmware.yaml's includeApplications line, empty without one.
+included() {
+    "$ENGINE" exec "$NAME" grep 'includeApplications' "$config/firmware.yaml" 2>/dev/null
+}
+waited=0
+while [ "$waited" -lt 600 ] && [ "$(included)" = "  includeApplications: true" ]; do
+    sleep 10
+    waited=$((waited + 10))
+done
+if [ "$(included)" != "  includeApplications: true" ]; then
+    result PASS "UniFi Network's Auto Update is off once the manager has recorded the USG" "'$(included)'; $(restarts | tail -n 1)"
+else
+    result FAIL "UniFi Network's Auto Update is off once the manager has recorded the USG" "'$(included)' after $waited s"
+fi
+before=$(restarts | wc -l)
 network_pid=$("$ENGINE" exec "$NAME" systemctl show -p MainPID --value unifi.service 2>/dev/null)
 "$ENGINE" exec "$NAME" cat "$config/firmware.yaml" >"$WORK/firmware.yaml" 2>/dev/null
 python3 -I -c '
@@ -529,12 +551,14 @@ open(sys.argv[1], "w").write("\n".join(kept) + "\n")' "$WORK/firmware.yaml"
 "$ENGINE" exec -i "$NAME" sh -c "cat >$config/firmware.yaml.on && mv $config/firmware.yaml.on $config/firmware.yaml" <"$WORK/firmware.yaml"
 turned="" waited=0
 while [ "$waited" -lt 600 ]; do
-    turned=$("$ENGINE" exec "$NAME" journalctl -u unifios-manager --no-pager 2>/dev/null | grep 'restarted UniFi Core to turn Auto Update' | tail -n 1)
-    [ -n "$turned" ] && break
+    if [ "$(restarts | wc -l)" -gt "$before" ]; then
+        turned=$(restarts | tail -n 1)
+        break
+    fi
     sleep 10
     waited=$((waited + 10))
 done
-firmware=$("$ENGINE" exec "$NAME" grep 'includeApplications' "$config/firmware.yaml" 2>&1)
+firmware=$(included)
 prefs=$("$ENGINE" exec "$NAME" cat "$config/apps.userPrefs.yaml" 2>&1)
 if [ -n "$turned" ] && [ "$firmware" = "  includeApplications: false" ] \
     && ! printf '%s\n' "$prefs" | grep -q '^  network:'; then

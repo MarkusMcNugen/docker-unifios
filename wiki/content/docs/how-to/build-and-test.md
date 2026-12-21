@@ -92,7 +92,7 @@ The test runs UniFi Network Application 7.2.92 on its own, from a community imag
 | `upload` | through setup's Restore Backup screen, uploaded, with a UI account as the owner |
 | `settings` | after setup, uploaded in UniFi OS's backup settings |
 
-Each route must bring back the network and the USG, which the manager must then record. With Auto Update for UniFi Network then turned on in UniFi Core's `firmware.yaml`, the manager must restart UniFi Core to turn it off again within 600 s, while UniFi Network keeps running. The owner's sign-in after a restore is reported in INFO lines.
+Each route must bring back the network and the USG, which the manager must then record, with Auto Update for UniFi Network off within 600 s. With Auto Update turned on again in UniFi Core's `firmware.yaml`, the manager must restart UniFi Core to turn it off within 600 s, while UniFi Network keeps running. The owner's sign-in after a restore is reported in INFO lines.
 
 Setup's upload takes a backup only from a signed-in UI account, so `upload` needs `UI_ACCOUNT_FILE`, a JSON file with the account's `username` and `password`. The test signs the account in as setup does and sends its UniFi Verify push, which must be approved within 600 s. The console it sets up, named unifios-test, stays in the account until it is removed there.
 
