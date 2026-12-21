@@ -52,6 +52,19 @@ The first start downloads UniFi OS Server, about 760 MB, checks it and unpacks i
 
 Ubiquiti ships UniFi OS Server as an installer that runs the system under Podman on a Linux host. This image runs the same system in Docker, unpacked from that installer rather than rebuilt, so a Docker host such as Unraid can run it as a container. Images of the older standalone UniFi Network application run Network alone; this one runs UniFi OS around it.
 
+Two other UniFi OS Server images are in Unraid's Community Apps. Their own repositories show how each differs from this one:
+
+| | This image | [kronflux/docker-unifi-os-server](https://github.com/kronflux/docker-unifi-os-server) | [Gill-Bates/unifi-os-server](https://github.com/Gill-Bates/unifi-os-server) |
+|---|---|---|---|
+| Ubiquiti's software | Downloaded from Ubiquiti on the first start; the image has none of it. | Built into the image from Ubiquiti's installer. | Built into the image from Ubiquiti's installer. |
+| Installer check | Ubiquiti's SHA-256, at every download. | Ubiquiti's SHA-256, when the image is built. | No hash check in its build scripts. |
+| The cgroup namespace | Its own, private to the container. | The host's, with the host's cgroup tree writable. | The host's, with `/sys/fs/cgroup` mounted read-write. |
+| Firewall in the container | Opens only the ports Ubiquiti publishes. | None. | None. |
+| A UniFi OS update from its web interface | Installed by the next start. | Not possible in a container; a new image brings it. | A new image tag brings it; `latest` follows Ubiquiti's newest release. |
+| 5.x data on a 6.x build | Moved to where 6.x keeps it, as Ubiquiti's installer does. | Linked in place; nothing is moved. | Refused; a backup is restored into new volumes. |
+| Debian security updates | Each build's tested updates, installed before UniFi OS starts. | Ubiquiti's packages as shipped. | Ubiquiti's packages; fixes come with Ubiquiti's releases. |
+| Architectures | Only `linux/amd64`. | Only `linux/amd64`. | Both `linux/amd64` and `linux/arm64`. |
+
 ## Versions
 
 | `UOS_VERSION` | Installs |
