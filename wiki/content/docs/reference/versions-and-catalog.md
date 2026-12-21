@@ -15,7 +15,7 @@ python3 scripts/uos-releases.py catalog/uos.json
 
 ## The floor
 
-The catalog's `floor` names the oldest version offered and the advisory that sets it. Builds below it are left out of the catalog, and an exact `UOS_VERSION` below it is refused. The floor is 5.0.8, the first build fixed against CVE-2026-34908, CVE-2026-34909 and CVE-2026-34910 in Ubiquiti's Security Advisory Bulletin 064. When a later bulletin names a newer fixed build, the floor moves up to it.
+The catalog's `floor` names the oldest version offered and the advisory that sets it. Builds below it are left out of the catalog, and an exact `UOS_VERSION` below it is refused. The floor is 5.1.37, the first build fixed against every flaw Ubiquiti's Security Advisory Bulletins 064, 066 and 067 list for UniFi OS Server. When a later bulletin names a newer fixed build, the floor moves up to it.
 
 ## An entry
 

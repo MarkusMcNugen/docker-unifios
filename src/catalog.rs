@@ -391,9 +391,9 @@ mod tests {
     #[test]
     fn refuses_builds_below_the_floor() {
         assert!(below_floor("5.0.6").unwrap().is_some());
-        assert!(below_floor("4.3.6").unwrap().is_some());
-        assert!(below_floor("5.0.8").unwrap().is_none());
-        assert!(choose(Some("5.0.6"), None, None, None).is_err());
+        assert!(below_floor("5.1.21").unwrap().is_some());
+        assert!(below_floor("5.1.37").unwrap().is_none());
+        assert!(choose(Some("5.1.21"), None, None, None).is_err());
     }
 
     #[test]

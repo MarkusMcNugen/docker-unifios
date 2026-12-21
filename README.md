@@ -20,7 +20,7 @@ The image contains no Ubiquiti code. UniFi OS runs under systemd with SYS_ADMIN 
 ## Features
 
 - The newest UniFi OS Server by default, release candidates included. `UOS_VERSION=stable` installs Ubiquiti's newest official release, and an exact version pins one.
-- No build below 5.0.8, the first fixed against CVE-2026-34908, CVE-2026-34909 and CVE-2026-34910, the login bypass to remote command execution in Ubiquiti's Security Advisory Bulletin 064.
+- No build below 5.1.37, the first fixed against every flaw Ubiquiti's Security Advisory Bulletins 064, 066 and 067 list for UniFi OS Server, among them a login bypass to remote command execution and two authentication bypasses.
 - Ubiquiti's installer is downloaded once, checked against the SHA-256 Ubiquiti publishes beside it, then unpacked with every ZIP entry's CRC and every image layer's digest checked. A cached installer that no longer matches is downloaded again.
 - An nftables firewall inside the container lets in the ports Ubiquiti's installer publishes, the web interface and device discovery, and drops the rest. Host networking, which UniFi OS cannot run on, is refused at start.
 - A 5.x install recreated with a 6.x build has UniFi Network's data moved to where 6.x keeps it, as Ubiquiti's installer does.
@@ -74,7 +74,7 @@ Two other UniFi OS Server images are in Unraid's Community Apps. Their own repos
 |---|---|
 | `latest` (default) | The newest build in the catalog, release candidates included. |
 | `stable` | The newest official build. |
-| An exact version, such as `5.1.42` | That build, if it is in the catalog and not below 5.0.8. |
+| An exact version, such as `5.1.42` | That build, if it is in the catalog and not below 5.1.37. |
 
 [catalog/uos.json](https://github.com/MarkusMcNugen/docker-unifios/blob/main/catalog/uos.json) lists every build the image knows, with its address on Ubiquiti's servers, size, SHA-256 and the UniFi Network version it bundles. A changed `UOS_VERSION` takes effect when the container is recreated, and each installer stays cached in appdata.
 
@@ -125,7 +125,7 @@ On Docker's bridge, publish the ports your devices and features use, with host U
 - The start needs SYS_ADMIN once, to make the container's private cgroup tree writable for systemd, then drops it from every capability set; UniFi OS runs without it.
 - The firewall is one nftables table in the container's own network namespace, written before UniFi OS starts. A namespace that shows the host's devices or another program's sockets is left without rules, so host networking never has the host's firewall touched. On an ipvlan or macvlan network such as Unraid's br0, where packets can arrive already tracked by the host's connection tracking, tc's ct action tracks them again in the container, or, on a kernel without it, replies pass by their shape.
 - Setuid and setgid bits stay only on sudo, which UniFi OS's services use, and on D-Bus's activation helper.
-- Builds before 5.0.8 are refused unless an installer address names one, and then with a warning.
+- Builds before 5.1.37 are refused unless an installer address names one, and then with a warning.
 
 ## Repository layout
 

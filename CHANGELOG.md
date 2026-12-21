@@ -3,6 +3,7 @@
 ## Unreleased
 
 - Log lines, errors and the wiki are reworded in plain language; the Log messages page lists each line as the start now writes it.
+- The catalog's floor rises to 5.1.37, the first UniFi OS Server build fixed against Ubiquiti's Security Advisory Bulletins 066 and 067. An exact `UOS_VERSION` below it is refused, and the catalog no longer lists 5.0.8 to 5.1.21.
 
 ## 2026.12.20
 

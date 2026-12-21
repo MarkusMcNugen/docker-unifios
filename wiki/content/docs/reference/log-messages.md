@@ -18,13 +18,13 @@ Every setting is checked before anything changes, so these come first.
 | `error: UOS_SYSTEM_IP "<value>" is not a host name or address` | only letters, digits, `.`, `-` and `:` are taken |
 | `error: UOS_UUID <value> is not a version 5 UUID` | |
 | `error: UOS_VERSION is latest, live, stable or a version such as 5.1.42: version <value>: <reason>` | |
-| `error: UniFi OS Server <version> is below 5.0.8: Builds before 5.0.8 are vulnerable to ...` | an exact `UOS_VERSION` below the floor |
+| `error: UniFi OS Server <version> is below 5.1.37: Builds before 5.1.37 are vulnerable to ...` | an exact `UOS_VERSION` below the floor |
 | `error: no UniFi OS Server <version> for <platform> is known; known: <versions>; or give UOS_INSTALLER_URL` | the catalog has no such build for this platform |
 | `error: <host> is not one of Ubiquiti's download servers (fw-download.ubnt.com, fw-download.ui.com, dl.ui.com)` | `UOS_INSTALLER_URL` names another host |
 | `error: <address> is not an https address`, `error: <address> names no plain host` | `UOS_INSTALLER_URL` is not https, or has a port or credentials in it |
 | `error: UOS_INSTALLER_SHA256 is not 64 hexadecimal digits`, `error: UOS_INSTALLER_SIZE "<value>": <reason>` | |
 | `error: the installer's file name has no version in it; give an exact UOS_VERSION beside UOS_INSTALLER_URL` | |
-| `warning: UniFi OS Server <version> is below 5.0.8: ...; installing it because UOS_INSTALLER_URL names it` | |
+| `warning: UniFi OS Server <version> is below 5.1.37: ...; installing it because UOS_INSTALLER_URL names it` | |
 | `error: /unifios is mode <mode>, so UniFi OS's services, which run as users of their own, cannot open their data in it; run chmod 711 or chmod 755 on the host folder mapped to it` | [How To Fix A Failure](../../how-to/fix-a-failure/#the-appdata-folders-mode) |
 | `error: this container has no virtual network interface named eth0, which UniFi OS takes its serial number from, ...` | [How To Fix A Failure](../../how-to/fix-a-failure/#no-virtual-eth0) |
 
