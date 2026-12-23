@@ -45,6 +45,12 @@ class BulletinTest(unittest.TestCase):
                          [(75, releases.SITE + "/Security-Advisory-Bulletin-075/id-075")])
         self.assertEqual(sorted(api.read), ["id-070", "id-075"])
 
+    def test_leaves_out_builds_below_the_floor_before_reading_them(self):
+        posts = [post("UniFi OS Server", "5.1.19"), post("UniFi OS Server", "4.3.6")]
+        api = FakeApi(posts, {})
+        self.assertEqual(releases.builds(api, "5.1.37"), [])
+        self.assertEqual(api.read, [])
+
     def test_refuses_a_bulletin_post_without_a_number(self):
         api = FakeApi([post("Security Advisory Bulletin", "")], {})
         with self.assertRaises(ValueError):

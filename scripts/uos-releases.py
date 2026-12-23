@@ -170,7 +170,13 @@ def bulletins_naming_uos(api, after):
     return sorted(naming)
 
 
-def builds(api):
+def version_key(version):
+    return tuple(int(part) for part in version.split("."))
+
+
+def builds(api, floor):
+    """The catalog entries of every post at or above the floor version;
+    posts below it are left out before their installers are read."""
     posts, offset = [], 0
     while True:
         page = api.call("GetReleases", {"limit": 50, "offset": offset, "searchTerm": "UniFi OS Server", "sortBy": "LATEST"})
@@ -181,6 +187,9 @@ def builds(api):
             break
     out = []
     for post in posts:
+        if version_key(post["version"]) < version_key(floor):
+            print(f"left out {post['version']}: below the floor {floor}", flush=True)
+            continue
         stage = post.get("stage")
         if stage not in STAGES:
             raise ValueError(f"UniFi OS Server {post.get('version')} has stage {stage!r}, which the catalog does not map")
@@ -224,7 +233,7 @@ def main(argv):
     try:
         api = Api(bundle_text())
         naming = bulletins_naming_uos(api, floor["bulletin"])
-        found = [] if naming else builds(api)
+        found = [] if naming else builds(api, floor["version"])
     except Unreachable as error:
         print(f"could not connect to Ubiquiti's servers: {error}", file=sys.stderr, flush=True)
         return 2
@@ -240,12 +249,7 @@ def main(argv):
     if not found:
         print("no UniFi OS Server release posts were found", file=sys.stderr, flush=True)
         return 1
-    key = lambda version: tuple(int(p) for p in version.split("."))
-    kept = [b for b in found if key(b["version"]) >= key(floor["version"])]
-    for build in found:
-        if build not in kept:
-            print(f"left out {build['version']} {build['platform']}: below the floor {floor['version']}", flush=True)
-    kept.sort(key=lambda b: (key(b["version"]), b["platform"]), reverse=True)
+    kept = sorted(found, key=lambda b: (version_key(b["version"]), b["platform"]), reverse=True)
     with open(target, "w", encoding="utf-8", newline="\n") as catalog:
         json.dump({"floor": floor, "builds": kept}, catalog, indent=2)
         catalog.write("\n")
