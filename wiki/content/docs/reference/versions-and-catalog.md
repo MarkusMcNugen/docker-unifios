@@ -15,15 +15,15 @@ python3 scripts/uos-releases.py catalog/uos.json
 
 ## The floor
 
-The catalog's `floor` names the oldest version offered and the advisory that sets it. Builds below it are left out of the catalog, and an exact `UOS_VERSION` below it is refused. The floor is 5.1.37, the first build fixed against every flaw Ubiquiti's Security Advisory Bulletins 064, 066 and 067 list for UniFi OS Server. When a later bulletin names a newer fixed build, the floor moves up to it.
+The catalog's `floor` names the oldest version offered and the advisory that sets it. Builds below it are left out of the catalog, and an exact `UOS_VERSION` below it is refused. The floor is 6.0.27, the first build fixed against every flaw Ubiquiti's Security Advisory Bulletins 064, 066, 067 and 075 list for UniFi OS Server. When a later bulletin names a newer fixed build, the floor moves up to it.
 
-The floor's `bulletin` is the number of the newest bulletin it accounts for, 67. `scripts/uos-releases.py` reads every newer bulletin's post, and when one names UniFi OS Server it stops before writing the catalog, with exit status 3 and the bulletin's address, so the daily release publishes nothing until a person has read the bulletin and set the floor and its `bulletin`.
+The floor's `bulletin` is the number of the newest bulletin it accounts for, 75. `scripts/uos-releases.py` reads every newer bulletin's post, and when one names UniFi OS Server it stops before writing the catalog, with exit status 3 and the bulletin's address, so the daily release publishes nothing until a person has read the bulletin and set the floor and its `bulletin`.
 
 ## An entry
 
 | Field | Contents |
 |---|---|
-| `version` | the build, such as `6.0.24` |
+| `version` | The build, such as `6.0.27`. |
 | `channel` | `official` or `release-candidate` |
 | `platform` | `linux-x64` or `linux-arm64` |
 | `url` | the installer's address on Ubiquiti's download server |

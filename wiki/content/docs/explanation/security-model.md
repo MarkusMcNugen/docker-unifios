@@ -16,7 +16,7 @@ The image is `FROM scratch` with two empty folders and the bootstrapper in it, a
 - A download that does not match is discarded, and so is a cached installer that no longer matches.
 - Every ZIP entry's CRC and every image layer's SHA-256 digest are checked before the layers are written to the root.
 - The tested Debian security updates come over HTTPS only, from `deb.debian.org` or `snapshot.debian.org`, and each must match the size and SHA-256 fixed in the image; a cached package that no longer matches is fetched again. They are installed all or none: when one cannot be had, none is installed and UniFi OS starts on Ubiquiti's packages.
-- No build below 5.1.37 is offered. 5.1.37 is the first fixed against every flaw Ubiquiti's Security Advisory Bulletins 064, 066 and 067 list for UniFi OS Server: the login bypass to remote command execution in 064 (CVE-2026-34908, CVE-2026-34909 and CVE-2026-34910), the command injection, path traversal and SQL injection in 066, and the authentication bypass in 067. An installer address naming an older build installs it with a warning.
+- No build below 6.0.27 is offered. 6.0.27 is the first fixed against every flaw Ubiquiti's Security Advisory Bulletins 064, 066, 067 and 075 list for UniFi OS Server: the login bypass to remote command execution in 064 (CVE-2026-34908, CVE-2026-34909 and CVE-2026-34910), the command injection, path traversal and SQL injection in 066, the authentication bypass in 067, and in 075 nine flaws in 6.0.24 and earlier, among them an authentication bypass and two that expose user accounts in an external directory (CVE-2026-162355 to CVE-2026-162364). An installer address naming an older build installs it with a warning.
 
 ## Privileges
 

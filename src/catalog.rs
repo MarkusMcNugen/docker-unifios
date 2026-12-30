@@ -46,9 +46,14 @@ fn catalog() -> Result<Catalog> {
     serde_json::from_str(CATALOG).context(|| "the built-in catalog".to_string())
 }
 
-/// Why `version` should not be installed, when it is below the floor.
+/// Why `version` should not be installed, when it is below the built-in
+/// catalog's floor.
 pub fn below_floor(version: &str) -> Result<Option<String>> {
-    let floor = catalog()?.floor;
+    below(&catalog()?.floor, version)
+}
+
+/// Why `version` should not be installed, when it is below `floor`.
+fn below(floor: &Floor, version: &str) -> Result<Option<String>> {
     if version_key(version)? < version_key(&floor.version)? {
         Ok(Some(format!(
             "UniFi OS Server {version} is below {}: {}",
@@ -209,7 +214,7 @@ fn choose_in(
     }
     let found = match exact {
         Some(exact) => {
-            if let Some(reason) = below_floor(exact)? {
+            if let Some(reason) = below(&catalog.floor, exact)? {
                 return Err(Error::new(reason));
             }
             here.iter().copied().find(|b| b.version == exact)
@@ -391,9 +396,10 @@ mod tests {
     #[test]
     fn refuses_builds_below_the_floor() {
         assert!(below_floor("5.0.6").unwrap().is_some());
-        assert!(below_floor("5.1.21").unwrap().is_some());
-        assert!(below_floor("5.1.37").unwrap().is_none());
-        assert!(choose(Some("5.1.21"), None, None, None).is_err());
+        assert!(below_floor("5.1.42").unwrap().is_some());
+        assert!(below_floor("6.0.24").unwrap().is_some());
+        assert!(below_floor("6.0.27").unwrap().is_none());
+        assert!(choose(Some("6.0.24"), None, None, None).is_err());
     }
 
     #[test]

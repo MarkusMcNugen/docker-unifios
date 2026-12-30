@@ -50,7 +50,7 @@ The test builds the image and starts it against Ubiquiti's real installer, on a 
 - A recreate, which must reuse the cached installer, keep the machine ID and what the persistent journal has in it, and make the install a snakeoil key of its own.
 - A record naming another build, which must clean the container's root.
 - A tampered cached installer and a tampered cached Debian package, each of which must be refused and fetched again.
-- A recreate set to the older 6.0.21, which must be refused before anything changes, and another with `UNIFIOS_ALLOW_DOWNGRADE=true` while Debian's servers are blocked, which must install it on Ubiquiti's packages and keep the machine ID.
+- A recreate over data whose last-run record names a newer build, 99.0.0, which must be refused before anything changes, and another with `UNIFIOS_ALLOW_DOWNGRADE=true` while Debian's servers are blocked, which must install the build on Ubiquiti's packages and keep the machine ID.
 - A start with `UNIFIOS_DEBIAN_UPDATES=none`, which must start UniFi OS on Ubiquiti's packages, with `UNIFIOS_ALLOW_8443=true`, which must open tcp 8443 to another container.
 - A start with `UNIFIOS_DEBIAN_UPDATES=latest`, which must install Debian's newest fixes and still leave setuid bits only on sudo and D-Bus's helper.
 - A forced kill, as when a stop runs past its timeout, after which UniFi OS must start again on its data and the owner must still sign in.
@@ -76,7 +76,7 @@ With `SECURITY_REPORTS` set to a folder, the test also scans the running system 
 sh tools/zen3/migrate.sh source.tar.gz [FROM] [TO]
 ```
 
-The test installs `FROM` (default 5.1.42), sets up a local owner and adds a network in UniFi Network, then recreates the container with `TO` (default 6.0.24) over the same appdata. It checks that `TO` starts with no failed unit, that the journal keeps a line written on `FROM`, that the owner still signs in, and that UniFi Network still has the network. On `TO` it checks the adopted-device record: that the UOS Server Manager writes it from UniFi Network's database, that a gateway added to the database is recorded as the container stops, and that a start reads the adopted devices from a UniFi Network backup, both waiting in `import` and as the newest automatic backup. Last, a fresh install with that backup in `import` goes through setup's import, which must restore the gateway. INFO lines report the traces of the move from bullseye to trixie.
+The test installs `FROM` (default 5.1.42), sets up a local owner and adds a network in UniFi Network, then recreates the container with `TO` (default 6.0.27) over the same appdata. It checks that `TO` starts with no failed unit, that the journal keeps a line written on `FROM`, that the owner still signs in, and that UniFi Network still has the network. On `TO` it checks the adopted-device record: that the UOS Server Manager writes it from UniFi Network's database, that a gateway added to the database is recorded as the container stops, and that a start reads the adopted devices from a UniFi Network backup, both waiting in `import` and as the newest automatic backup. Last, a fresh install with that backup in `import` goes through setup's import, which must restore the gateway. INFO lines report the traces of the move from bullseye to trixie.
 
 ## Test an import from a classic controller
 
@@ -84,7 +84,7 @@ The test installs `FROM` (default 5.1.42), sets up a local owner and adds a netw
 sh tools/zen3/classic-import.sh source.tar.gz [TO] [ROUTE]
 ```
 
-The test runs UniFi Network Application 7.2.92 on its own, from a community image pinned by digest, sets up its admin, adds a network and a USG, and has it make a backup. It then starts UniFi OS Server `TO` (default 6.0.24) and restores the backup by `ROUTE`:
+The test runs UniFi Network Application 7.2.92 on its own, from a community image pinned by digest, sets up its admin, adds a network and a USG, and has it make a backup. It then starts UniFi OS Server `TO` (default 6.0.27) and restores the backup by `ROUTE`:
 
 | `ROUTE` | Restores the backup |
 |---|---|

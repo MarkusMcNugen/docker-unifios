@@ -6,6 +6,7 @@
 - The catalog's floor rises to 5.1.37, the first UniFi OS Server build fixed against Ubiquiti's Security Advisory Bulletins 066 and 067. An exact `UOS_VERSION` below it is refused, and the catalog no longer lists 5.0.8 to 5.1.21.
 - While UniFi Network sees or has adopted a USG or another gateway UniFi Network 11 no longer supports, UniFi OS's Auto Update for Network is turned off before each start of UniFi Core, and the UOS Server Manager restarts UniFi Core to turn it off whenever it finds it on. `UNIFIOS_ALLOW_DEVICE_LOSS=true` leaves it as set. `adopted-devices.json` also lists the devices UniFi Core shows from Network's reports, and a start warns of a build that drops one Network sees but has not adopted.
 - The daily release stops before publishing when a Security Advisory Bulletin newer than the floor's names UniFi OS Server, naming the bulletin, until the floor and its `bulletin` in `catalog/uos.json` are set from it.
+- The catalog's floor rises to 6.0.27, after Security Advisory Bulletin 075 listed nine flaws in UniFi OS Server 6.0.24 and earlier, three of them Critical. The catalog lists 6.0.27 alone, which bundles UniFi Network 10.6.109 as 6.0.24 did, so an adopted USG stays supported. An exact `UOS_VERSION` below 6.0.27, such as 6.0.24 or any 5.x build, now stops the start; data from 5.x moves to 6.0.27.
 
 ## 2026.12.20
 

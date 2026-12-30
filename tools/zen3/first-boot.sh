@@ -25,10 +25,10 @@
 # own, unlike the first start's, a marker naming another build
 # that must clean the root, a tampered cached installer and a tampered
 # cached Debian package that must be refused and fetched again, a recreate
-# with the older UOS_VERSION 6.0.21
+# over data whose last-run record names a newer build, 99.0.0,
 # that must be refused before anything changes, and one with
 # UNIFIOS_ALLOW_DOWNGRADE=true, with Debian's mirrors blocked, that must
-# install it on Ubiquiti's packages and keep the machine ID, then a recreate
+# install the build on Ubiquiti's packages and keep the machine ID, then a recreate
 # with UNIFIOS_DEBIAN_UPDATES=none that must install no Debian update and,
 # with UNIFIOS_ALLOW_8443=true, must open tcp 8443 to another container,
 # and one with UNIFIOS_DEBIAN_UPDATES=latest that must install Debian's newest
@@ -612,7 +612,7 @@ else
 fi
 
 remove_container
-VERSION=6.0.21
+as_owner sh -c "printf '{\"version\": \"99.0.0\"}' >'$WORK/appdata/last-run.json'"
 start || { result FAIL "container starts with an older version" "$ENGINE run failed"; exit 1; }
 waited=0
 while [ "$waited" -lt 300 ] && [ "$("$ENGINE" inspect -f '{{.State.Running}}' "$NAME" 2>/dev/null)" = true ]; do
@@ -622,7 +622,7 @@ done
 refusal=$("$ENGINE" logs "$NAME" 2>&1 | grep -E 'UNIFIOS_ALLOW_DOWNGRADE=true' | tail -n 1)
 last_run=$(as_owner cat "$WORK/appdata/last-run.json" 2>/dev/null | tr -d ' \n')
 if [ -n "$refusal" ] && ! "$ENGINE" logs "$NAME" 2>&1 | grep -q 'removing the previous unpack' \
-    && [ -n "$last_run" ] && ! printf '%s' "$last_run" | grep -q '6.0.21'; then
+    && [ "$last_run" = '{"version":"99.0.0"}' ]; then
     result PASS "an older build on newer data is refused before anything changes" "$last_run kept; ${refusal#unifios: }"
 else
     result FAIL "an older build on newer data is refused before anything changes" "last-run '$last_run'; $("$ENGINE" logs "$NAME" 2>&1 | grep -E '^unifios:' | tail -n 3 | tr '\n' ' ')"
@@ -632,12 +632,14 @@ remove_container
 ALLOW_DOWNGRADE=true
 BLOCK_DEBIAN=true
 start || { result FAIL "container starts with an older version allowed" "$ENGINE run failed"; exit 1; }
-if wait_log 'starting UniFi OS Server 6.0.21' 1800; then
-    result PASS "UNIFIOS_ALLOW_DOWNGRADE=true installs the older 6.0.21" "$("$ENGINE" logs "$NAME" 2>&1 | grep -E 'unpacked:' | tail -n 1)"
+if wait_log 'starting UniFi OS Server' 1800 && "$ENGINE" logs "$NAME" 2>&1 | grep -q 'last ran on, because UNIFIOS_ALLOW_DOWNGRADE is true'; then
+    result PASS "UNIFIOS_ALLOW_DOWNGRADE=true installs the older build" "$("$ENGINE" logs "$NAME" 2>&1 | grep -E 'UNIFIOS_ALLOW_DOWNGRADE is true' | tail -n 1)"
 else
-    result FAIL "UNIFIOS_ALLOW_DOWNGRADE=true installs the older 6.0.21" "$("$ENGINE" logs "$NAME" 2>&1 | grep -E '^unifios:' | tail -n 3 | tr '\n' ' ')"
+    result FAIL "UNIFIOS_ALLOW_DOWNGRADE=true installs the older build" "$("$ENGINE" logs "$NAME" 2>&1 | grep -E '^unifios:' | tail -n 3 | tr '\n' ' ')"
 fi
-if "$ENGINE" logs "$NAME" 2>&1 | grep -q 'warning: none of the [0-9]* tested Debian updates is installed'; then
+if [ -z "$expected" ]; then
+    echo "INFO the build takes no tested Debian updates, so blocked Debian mirrors change nothing"
+elif "$ENGINE" logs "$NAME" 2>&1 | grep -q 'warning: none of the [0-9]* tested Debian updates is installed'; then
     result PASS "blocked Debian mirrors leave Ubiquiti's packages and UniFi OS starts" \
         "$("$ENGINE" logs "$NAME" 2>&1 | grep -oE 'none of the [0-9]+ tested Debian updates is installed, because [0-9]+ could not be had' | tail -n 1)"
 else
@@ -650,9 +652,9 @@ if [ -n "$first_id" ] && [ "$(machine_id)" = "$first_id" ]; then
 else
     result FAIL "a version change keeps the machine ID" "'$(machine_id)' after '$first_id'"
 fi
-# The version change above is a downgrade, which may start a fresh journal:
-# Ubiquiti's clean-corrupted.conf removes the file journald sets aside. An
-# upgrade keeps it, which migrate.sh checks, so this is reported, not judged.
+# A start over data a newer build wrote may begin a fresh journal: Ubiquiti's
+# clean-corrupted.conf removes the file journald sets aside. An upgrade keeps
+# it, which migrate.sh checks, so this is reported, not judged.
 if marker_kept; then
     echo "INFO the journal after the downgrade still has the first boot's marker line"
 else

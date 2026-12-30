@@ -2,7 +2,7 @@
 # Migration test of the docker-unifios image: install UniFi OS Server FROM
 # (default 5.1.42, a bullseye build), set up a local owner and add a network
 # to UniFi Network, then recreate the container set to TO (default
-# 6.0.24, a trixie build) over the same appdata, and check that the build
+# 6.0.27, a trixie build) over the same appdata, and check that the build
 # starts, that systemd has no failed unit, that the journal still has a
 # line written on FROM, that the owner still signs in and that UniFi Network
 # replies with the network kept. INFO lines report the
@@ -33,7 +33,7 @@
 set -u
 TARBALL=${1:?usage: sh migrate.sh SOURCE.tar.gz [FROM] [TO]}
 FROM=${2:-5.1.42}
-TO=${3:-6.0.24}
+TO=${3:-6.0.27}
 ENGINE=${ENGINE:-podman}
 WORK_BASE=${WORK_BASE:-/data}
 WORK=$WORK_BASE/unifios-migrate-$$

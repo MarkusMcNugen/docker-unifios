@@ -7,14 +7,14 @@ weight: 1
 
 | `UOS_VERSION` | Installs |
 |---|---|
-| `latest` (default) | the newest build in the catalog, release candidates included |
-| `live` | the newest release on Ubiquiti's release posts, looked up at each start, when it is newer than the catalog's; the catalog's newest otherwise |
-| `stable` | the newest official build in the catalog |
-| an exact version, such as `5.1.42` | that build, when the catalog lists it |
+| `latest` (default) | The newest build in the catalog, release candidates included. |
+| `live` | The newest release on Ubiquiti's release posts, looked up at each start, when it is newer than the catalog's; the catalog's newest otherwise. |
+| `stable` | The newest official build in the catalog. |
+| An exact version, such as `6.0.27` | That build, when the catalog lists it. |
 
 The catalog is the list of builds the image knows, [catalog/uos.json](https://github.com/MarkusMcNugen/docker-unifios/blob/main/catalog/uos.json). Each entry has the installer's address on Ubiquiti's servers, its size and SHA-256, whether the build is official, and the UniFi Network version it bundles. The catalog is part of the image, so a newer image moves `latest` and `stable` on to newer builds.
 
-No build below 5.1.37 is offered. 5.1.37 is the first fixed against every flaw Ubiquiti's Security Advisory Bulletins 064, 066 and 067 list for UniFi OS Server, among them a login bypass to remote command execution and two authentication bypasses, and an exact `UOS_VERSION` below it stops the container with that reason.
+No build below 6.0.27 is offered. 6.0.27 is the first fixed against every flaw Ubiquiti's Security Advisory Bulletins 064, 066, 067 and 075 list for UniFi OS Server, among them a login bypass to remote command execution and three authentication bypasses, and an exact `UOS_VERSION` below it stops the container with that reason. No 5.x build is fixed against 075, so data from a 5.x build moves to 6.0.27 as below.
 
 ## Change the build
 

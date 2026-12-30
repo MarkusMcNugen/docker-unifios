@@ -1870,9 +1870,9 @@ mod tests {
         devices::limit(&adopted).unwrap().unwrap()
     }
 
-    /// A build like 6.0.24 whose UniFi Network drops the USG.
+    /// A build like 6.0.27 whose UniFi Network drops the USG.
     fn network_11_build() -> Build {
-        let mut build = catalog::choose(Some("6.0.24"), None, None, None).unwrap();
+        let mut build = catalog::choose(Some("6.0.27"), None, None, None).unwrap();
         build.version = "9.9.9".to_string();
         build.network = Some("11.0.5-1-1".to_string());
         build
@@ -1903,9 +1903,9 @@ mod tests {
                 .contains("UNIFIOS_ALLOW_DEVICE_LOSS=true")
         );
 
-        let kept = catalog::choose(Some("6.0.24"), None, None, None).unwrap();
+        let kept = catalog::choose(Some("6.0.27"), None, None, None).unwrap();
         let same = keep_devices(kept.clone(), &kept, Asked::Exact, &keep).unwrap();
-        assert_eq!(same.version, "6.0.24");
+        assert_eq!(same.version, "6.0.27");
 
         let allowed = Keep {
             allow_loss: true,
@@ -1953,7 +1953,7 @@ mod tests {
             seen: ["UGW3".to_string()].into(),
         };
         assert_eq!(seen_warning(&newer, &keep, Some(&adopted)).unwrap(), None);
-        let kept = catalog::choose(Some("6.0.24"), None, None, None).unwrap();
+        let kept = catalog::choose(Some("6.0.27"), None, None, None).unwrap();
         assert_eq!(seen_warning(&kept, &keep, Some(&seen)).unwrap(), None);
         assert_eq!(seen_warning(&newer, &keep, None).unwrap(), None);
     }
@@ -1979,7 +1979,7 @@ mod tests {
             allow_loss: false,
             appdata: &appdata,
         };
-        let channel_choice = catalog::choose(Some("6.0.24"), None, None, None).unwrap();
+        let channel_choice = catalog::choose(Some("6.0.27"), None, None, None).unwrap();
         let held = keep_devices(network_11_build(), &channel_choice, Asked::Update, &keep).unwrap();
         assert_ne!(held.version, "9.9.9");
         assert!(!request.exists());
@@ -1988,7 +1988,7 @@ mod tests {
         let mut unlisted = network_11_build();
         unlisted.network = None;
         let fallback = keep_devices(unlisted, &channel_choice, Asked::Update, &keep).unwrap();
-        assert_eq!(fallback.version, "6.0.24");
+        assert_eq!(fallback.version, "6.0.27");
         assert!(!request.exists());
         fs::remove_dir_all(&appdata).unwrap();
     }
@@ -2108,21 +2108,22 @@ mod tests {
             }))
             .unwrap()
         };
-        let newer = catalog::listed("6.0.24").unwrap().unwrap();
-        let stable = catalog::listed("5.1.42").unwrap().unwrap();
+        let newer = catalog::listed("6.0.27").unwrap().unwrap();
+        let mut older = newer.clone();
+        older.version = "6.0.1".to_string();
 
         fs::write(&request, ask(&newer)).unwrap();
-        let mut build = stable.clone();
+        let mut build = older.clone();
         assert!(use_requested_build(&appdata, &mut build).unwrap());
-        assert_eq!(build.version, "6.0.24");
+        assert_eq!(build.version, "6.0.27");
         assert_eq!(build.sha256, newer.sha256);
         assert_eq!(build.network, newer.network);
         assert!(request.exists());
 
-        fs::write(&request, ask(&stable)).unwrap();
+        fs::write(&request, ask(&older)).unwrap();
         let mut build = newer.clone();
         assert!(!use_requested_build(&appdata, &mut build).unwrap());
-        assert_eq!(build.version, "6.0.24");
+        assert_eq!(build.version, "6.0.27");
         assert!(!request.exists());
     }
 

@@ -3,7 +3,7 @@
 # Network Application 7.2.92 on its own (jacobalberty's image, pinned by
 # digest) with no network, set up its admin through its own setup commands,
 # add a network through its api and a USG to its database, and have it make a
-# backup. Then start UniFi OS Server TO (default 6.0.24) and restore that
+# backup. Then start UniFi OS Server TO (default 6.0.27) and restore that
 # backup by ROUTE (default import):
 #   import    the backup waits in appdata/import; checks that the start reads
 #             the USG from it, that setup is offered the backup, that the
@@ -38,7 +38,7 @@
 # path, never printed, and left for the caller to remove.
 set -u
 TARBALL=${1:?usage: sh classic-import.sh SOURCE.tar.gz [TO] [ROUTE]}
-TO=${2:-6.0.24}
+TO=${2:-6.0.27}
 ROUTE=${3:-import}
 ENGINE=${ENGINE:-podman}
 WORK_BASE=${WORK_BASE:-/data}
