@@ -27,6 +27,9 @@
 # restore.
 #
 # usage: sh migrate.sh SOURCE.tar.gz [FROM] [TO]
+# FROM_URL is the address of FROM's installer on Ubiquiti's servers, needed
+# for a FROM the catalog does not list; the default is 5.1.42's for x64.
+# IMAGE is as in first-boot.sh.
 # ENGINE is podman (default) or docker; WORK_BASE is the folder the work
 # folder is made in (default /data); CGROUP_MODE is podman (default) or
 # docker, as in first-boot.sh.
@@ -34,11 +37,15 @@ set -u
 TARBALL=${1:?usage: sh migrate.sh SOURCE.tar.gz [FROM] [TO]}
 FROM=${2:-5.1.42}
 TO=${3:-6.0.27}
+FROM_URL=${FROM_URL:-}
+if [ "$FROM" = 5.1.42 ] && [ -z "$FROM_URL" ]; then
+    FROM_URL=https://fw-download.ubnt.com/data/unifi-os-server/5172-linux-x64-5.1.42-12e9e3cf-8f8b-4e54-928c-76b80a10c8a4.42-x64
+fi
 ENGINE=${ENGINE:-podman}
 WORK_BASE=${WORK_BASE:-/data}
 WORK=$WORK_BASE/unifios-migrate-$$
 NAME=unifios-migrate-$$
-TAG=localhost/unifios:migrate-$$
+TAG=${IMAGE:-localhost/unifios:migrate-$$}
 NET=unifios-migrate-net-$$
 FAILED=0
 
@@ -48,7 +55,7 @@ case $ENGINE in podman | docker) ;; *) echo "ENGINE is podman or docker" >&2; ex
 cleanup() {
     "$ENGINE" rm -f "$NAME" >/dev/null 2>&1
     "$ENGINE" network rm "$NET" >/dev/null 2>&1
-    "$ENGINE" rmi -f "$TAG" >/dev/null 2>&1
+    [ -n "${IMAGE:-}" ] || "$ENGINE" rmi -f "$TAG" >/dev/null 2>&1
     [ "$ENGINE" = podman ] && podman unshare rm -rf "$WORK" 2>/dev/null
     rm -rf "$WORK" 2>/dev/null
     echo "cleanup done"
@@ -99,8 +106,9 @@ wait_ping() {
     return 1
 }
 
-# start VERSION: starts the container asking for VERSION, its cgroup tree as
-# CGROUP_MODE sets up.
+# start VERSION: starts the container with UOS_VERSION set to VERSION, FROM's
+# installer taken from FROM_URL if that is set, and the cgroup tree as
+# CGROUP_MODE sets it up.
 start() {
     version=$1
     case ${CGROUP_MODE:-podman} in
@@ -108,6 +116,9 @@ start() {
         docker) set -- --cgroupns=private --cap-add SYS_ADMIN --tmpfs /run:exec --tmpfs /run/lock --tmpfs /tmp:exec ;;
         *) echo "CGROUP_MODE is podman or docker" >&2; return 1 ;;
     esac
+    if [ "$version" = "$FROM" ] && [ -n "$FROM_URL" ]; then
+        set -- "$@" -e UOS_INSTALLER_URL="$FROM_URL"
+    fi
     # Tried three times, since rootless podman 4.9 can fail to set up its
     # network namespace ("failed to mount runtime directory for rootless netns").
     tries=1
@@ -177,9 +188,8 @@ traces() {
 
 mkdir -p "$WORK/src" "$WORK/appdata" "$WORK/journal" && tar -xzf "$TARBALL" -C "$WORK/src" || exit 1
 echo "INFO source $(sha256sum "$TARBALL")"
-if [ "$ENGINE" = podman ]; then set -- --format docker; else set --; fi
-if "$ENGINE" build "$@" -q -t "$TAG" "$WORK/src" >/dev/null 2>"$WORK/build.err"; then
-    result PASS "image builds" "$("$ENGINE" image inspect -f '{{.Size}}' "$TAG") bytes"
+if built=$(ENGINE=$ENGINE WORK_BASE=$WORK sh "$WORK/src/tools/zen3/image.sh" "$TARBALL" "$TAG" 2>"$WORK/build.err"); then
+    result PASS "image builds" "$built"
 else
     result FAIL "image builds" "$(tail -n 5 "$WORK/build.err" | tr '\n' ' ')"
     exit 1
@@ -272,7 +282,7 @@ traces "after a restart on $TO"
 # as_owner COMMAND: runs a host command on files the container's root owns,
 # which under rootless podman belong to a mapped user.
 as_owner() {
-    if [ "$ENGINE" = podman ]; then podman unshare "$@"; else "$@"; fi
+    if [ "$ENGINE" = podman ] && [ "$(id -u)" -ne 0 ]; then podman unshare "$@"; else "$@"; fi
 }
 
 # record: prints appdata's adopted-device record without its spacing.

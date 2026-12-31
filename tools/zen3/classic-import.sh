@@ -31,6 +31,7 @@
 # the manager is to turn Auto Update off.
 #
 # usage: sh classic-import.sh SOURCE.tar.gz [TO] [ROUTE]
+# IMAGE is as in first-boot.sh.
 # ENGINE is podman (default) or docker; WORK_BASE is the folder the work
 # folder is made in (default /data); CGROUP_MODE is podman (default) or
 # docker, as in first-boot.sh. UI_ACCOUNT_FILE, which ROUTE upload needs, is
@@ -44,7 +45,7 @@ ENGINE=${ENGINE:-podman}
 WORK_BASE=${WORK_BASE:-/data}
 WORK=$WORK_BASE/unifios-classic-$$
 NAME=unifios-classic-$$
-TAG=localhost/unifios:classic-$$
+TAG=${IMAGE:-localhost/unifios:classic-$$}
 NET=unifios-classic-net-$$
 CLASSIC=docker.io/jacobalberty/unifi:v7.2.92@sha256:536d2e8ad89d367b4ba825e64772a5de497eb8dde72279c9bb8c379a9db43915
 FAILED=0
@@ -64,7 +65,7 @@ cleanup() {
         "$ENGINE" rm -f -v "$name" >/dev/null 2>&1
     done
     "$ENGINE" network rm "$NET" >/dev/null 2>&1
-    "$ENGINE" rmi -f "$TAG" >/dev/null 2>&1
+    [ -n "${IMAGE:-}" ] || "$ENGINE" rmi -f "$TAG" >/dev/null 2>&1
     [ "$ENGINE" = podman ] && podman unshare rm -rf "$WORK" 2>/dev/null
     rm -rf "$WORK" 2>/dev/null
     echo "cleanup done"
@@ -119,7 +120,7 @@ ok() {
 # as_owner COMMAND: runs a host command on files the container's root owns,
 # which under rootless podman belong to a mapped user.
 as_owner() {
-    if [ "$ENGINE" = podman ]; then podman unshare "$@"; else "$@"; fi
+    if [ "$ENGINE" = podman ] && [ "$(id -u)" -ne 0 ]; then podman unshare "$@"; else "$@"; fi
 }
 
 # record: prints appdata's adopted-device record without its spacing.
@@ -135,9 +136,8 @@ count() {
 
 mkdir -p "$WORK/src" "$WORK/appdata/import" "$WORK/journal" && tar -xzf "$TARBALL" -C "$WORK/src" || exit 1
 echo "INFO source $(sha256sum "$TARBALL")"
-if [ "$ENGINE" = podman ]; then set -- --format docker; else set --; fi
-if "$ENGINE" build "$@" -q -t "$TAG" "$WORK/src" >/dev/null 2>"$WORK/build.err"; then
-    result PASS "image builds" "$("$ENGINE" image inspect -f '{{.Size}}' "$TAG") bytes"
+if built=$(ENGINE=$ENGINE WORK_BASE=$WORK sh "$WORK/src/tools/zen3/image.sh" "$TARBALL" "$TAG" 2>"$WORK/build.err"); then
+    result PASS "image builds" "$built"
 else
     result FAIL "image builds" "$(tail -n 5 "$WORK/build.err" | tr '\n' ' ')"
     exit 1

@@ -55,6 +55,9 @@
 # systemd.
 #
 # usage: sh first-boot.sh SOURCE.tar.gz [UOS_VERSION]
+# IMAGE is the tag of SOURCE.tar.gz's image, which image.sh builds if the
+# engine does not have it and which is not removed; without IMAGE, the test
+# builds an image of its own.
 # ENGINE is podman (default) or docker; WORK_BASE is the folder the work
 # folder is made in (default /data). CGROUP_MODE podman (default) lets podman
 # give systemd a writable cgroup tree, as Ubiquiti's own launcher does, since
@@ -75,7 +78,7 @@ ENGINE=${ENGINE:-podman}
 WORK_BASE=${WORK_BASE:-/data}
 WORK=$WORK_BASE/unifios-boot-$$
 NAME=unifios-boot-$$
-TAG=localhost/unifios:boot-$$
+TAG=${IMAGE:-localhost/unifios:boot-$$}
 NET=unifios-net-$$
 PROBE=docker.io/library/alpine:3.24@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf
 TRIVY=docker.io/aquasec/trivy:0.76.2@sha256:8f6bb947dbc528902e11f2f5be52f7b519f6a39d5d148f41166f2040499768fb
@@ -98,7 +101,8 @@ cleanup() {
         "$ENGINE" rm -f -v "$name" >/dev/null 2>&1
     done
     "$ENGINE" network rm "$NET" >/dev/null 2>&1
-    "$ENGINE" rmi -f "$TAG" "$SYSTEM_TAG" >/dev/null 2>&1
+    "$ENGINE" rmi -f "$SYSTEM_TAG" >/dev/null 2>&1
+    [ -n "${IMAGE:-}" ] || "$ENGINE" rmi -f "$TAG" >/dev/null 2>&1
     [ "$ENGINE" = podman ] && podman unshare rm -rf "$WORK_BASE/unifios-boot-$$" 2>/dev/null
     rm -rf "$WORK_BASE/unifios-boot-$$" 2>/dev/null
     echo "cleanup done"
@@ -186,9 +190,8 @@ probe() {
 
 mkdir -p "$WORK/src" "$WORK/appdata" "$WORK/journal" && tar -xzf "$TARBALL" -C "$WORK/src" || exit 1
 echo "INFO source $(sha256sum "$TARBALL")"
-if [ "$ENGINE" = podman ]; then set -- --format docker; else set --; fi
-if "$ENGINE" build "$@" -q -t "$TAG" "$WORK/src" >/dev/null 2>"$WORK/build.err"; then
-    result PASS "image builds" "$("$ENGINE" image inspect -f '{{.Size}}' "$TAG") bytes"
+if built=$(ENGINE=$ENGINE WORK_BASE=$WORK sh "$WORK/src/tools/zen3/image.sh" "$TARBALL" "$TAG" 2>"$WORK/build.err"); then
+    result PASS "image builds" "$built"
 else
     result FAIL "image builds" "$(tail -n 5 "$WORK/build.err" | tr '\n' ' ')"
     exit 1
