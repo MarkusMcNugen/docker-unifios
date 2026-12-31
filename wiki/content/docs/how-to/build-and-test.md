@@ -117,3 +117,14 @@ sh tools/security/static.sh source.tar.gz
 ```
 
 hadolint reads the Dockerfile, shellcheck every shell script, actionlint the GitHub workflows, and semgrep the whole source with its Rust, secrets and security-audit rules. Each runs from an image pinned by digest. `tools/security/judge.py` checks semgrep's findings against `tools/security/accepted.tsv`, so a finding the file does not accept fails the check. Each check prints `CHECK <name> ok` or `CHECK <name> FAILED` with the scanner's own lines, and the closing `RESULT rc=0` means every check passed.
+
+## Security assessment
+
+```bash
+bash tools/security/assess.sh markusmcnugen/unifios:latest
+CONTAINER_ENGINE=docker CGROUP_MODE=docker bash tools/security/assess.sh markusmcnugen/unifios:latest
+```
+
+This starts the image on a network of its own, installs UniFi OS and attacks it from other containers. nuclei and nikto scan each open web port. ZAP spiders and actively scans the web interface twice: before UniFi OS is set up, and afterwards as the signed-in owner. `tools/security/judge.py` then checks every finding against `tools/security/accepted.tsv`. Each check prints a `PASS` or `FAIL` line, and `0 failed` means every check passed.
+
+The assessment needs about 7 GB of free memory. Its reports are in the folder `security-assessment`; to use another folder, set `SECURITY_REPORTS`. GitHub runs the assessment of `latest` every Wednesday.

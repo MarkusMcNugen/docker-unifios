@@ -112,7 +112,7 @@ The image contains one static Rust program and nothing from Ubiquiti. UniFi OS c
 | `scripts/uos-releases.py` | Reads Ubiquiti's release posts into the catalog. |
 | `scripts/check-crate-age.py`, `crate-age-exceptions.toml`, `deny.toml` | The crate policy and cargo-deny's checks. |
 | `tools/tests/` | The build, first-boot, upgrade and classic controller tests. |
-| `tools/security/` | The static checks and the judge of scanners' findings against `accepted.tsv`. |
+| `tools/security/` | The static checks, the security assessment, and the judge of scanners' findings against `accepted.tsv`. |
 | `tools/build/` | The rustc wrapper that lets the build stage load libclang. |
 | `wiki/` | The wiki: tutorial, how-to, explanation and reference pages for Hugo with the Hextra theme. |
 
