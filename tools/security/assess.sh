@@ -17,7 +17,7 @@
 #
 # CONTAINER_ENGINE chooses podman or docker, podman when it is installed, and
 # CGROUP_MODE podman (default) or docker starts the container as
-# tools/zen3/first-boot.sh does. UOS_VERSION is the build to install, latest
+# tools/tests/first-boot.sh does. UOS_VERSION is the build to install, latest
 # by default. Every report goes to SECURITY_REPORTS, security-assessment in
 # the working directory by default; the work folder, with the container's
 # appdata, is made in WORK_BASE, /data by default. Prints a line per step and
@@ -160,7 +160,7 @@ if [[ $ENGINE == podman ]]; then NETWORK+=(--disable-dns); fi
     --cap-add NET_ADMIN --cap-add NET_RAW -v "$WORK/appdata:/unifios" -e "UOS_VERSION=${UOS_VERSION:-latest}" \
     -e "UOS_SYSTEM_IP=$TARGET" "$IMAGE" >/dev/null || { step "start FAIL"; exit 1; }
 waited=0
-until "$ENGINE" logs "$NAME" 2>&1 | grep -q 'starting UniFi OS Server'; do
+until [[ $("$ENGINE" logs "$NAME" 2>&1) == *'starting UniFi OS Server'* ]]; do
     if ((waited >= 1800)) || [[ $("$ENGINE" inspect -f '{{.State.Running}}' "$NAME" 2>/dev/null) != true ]]; then
         "$ENGINE" logs "$NAME" 2>&1 | grep -E '^unifios:' | tail -n 20
         result FAIL "the container installs UniFi OS" "after $waited s"

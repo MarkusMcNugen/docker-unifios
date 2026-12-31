@@ -111,7 +111,7 @@ The image contains one static Rust program and nothing from Ubiquiti. UniFi OS c
 | `catalog/uos.json` | The builds the image may install. |
 | `scripts/uos-releases.py` | Reads Ubiquiti's release posts into the catalog. |
 | `scripts/check-crate-age.py`, `crate-age-exceptions.toml`, `deny.toml` | The crate policy and cargo-deny's checks. |
-| `tools/zen3/` | The build, first-boot, upgrade and classic controller tests. |
+| `tools/tests/` | The build, first-boot, upgrade and classic controller tests. |
 | `tools/security/` | The static checks and the judge of scanners' findings against `accepted.tsv`. |
 | `tools/build/` | The rustc wrapper that lets the build stage load libclang. |
 | `wiki/` | The wiki: tutorial, how-to, explanation and reference pages for Hugo with the Hextra theme. |
@@ -120,9 +120,9 @@ The image contains one static Rust program and nothing from Ubiquiti. UniFi OS c
 
 ```bash
 git archive --format=tar.gz HEAD > source.tar.gz
-sh tools/zen3/build-test.sh source.tar.gz
-sh tools/zen3/first-boot.sh source.tar.gz                                # Podman
-ENGINE=docker CGROUP_MODE=docker sh tools/zen3/first-boot.sh source.tar.gz
+sh tools/tests/build-test.sh source.tar.gz
+sh tools/tests/first-boot.sh source.tar.gz                                # Podman
+ENGINE=docker CGROUP_MODE=docker sh tools/tests/first-boot.sh source.tar.gz
 sh tools/security/static.sh source.tar.gz
 ```
 
@@ -157,4 +157,4 @@ GPL-3.0, see [LICENSE](https://github.com/MarkusMcNugen/docker-unifios/blob/main
 
 ## Contributing
 
-Issues and pull requests are welcome at [github.com/MarkusMcNugen/docker-unifios](https://github.com/MarkusMcNugen/docker-unifios). A change to the bootstrapper comes with a unit test or a check in `tools/zen3/first-boot.sh` that fails without it.
+Issues and pull requests are welcome at [github.com/MarkusMcNugen/docker-unifios](https://github.com/MarkusMcNugen/docker-unifios). A change to the bootstrapper comes with a unit test or a check in `tools/tests/first-boot.sh` that fails without it.

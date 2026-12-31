@@ -136,7 +136,7 @@ count() {
 
 mkdir -p "$WORK/src" "$WORK/appdata/import" "$WORK/journal" && tar -xzf "$TARBALL" -C "$WORK/src" || exit 1
 echo "INFO source $(sha256sum "$TARBALL")"
-if built=$(ENGINE=$ENGINE WORK_BASE=$WORK sh "$WORK/src/tools/zen3/image.sh" "$TARBALL" "$TAG" 2>"$WORK/build.err"); then
+if built=$(ENGINE=$ENGINE WORK_BASE=$WORK sh "$WORK/src/tools/tests/image.sh" "$TARBALL" "$TAG" 2>"$WORK/build.err"); then
     result PASS "image builds" "$built"
 else
     result FAIL "image builds" "$(tail -n 5 "$WORK/build.err" | tr '\n' ' ')"

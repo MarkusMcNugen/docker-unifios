@@ -20,7 +20,7 @@ The build stage compiles the bootstrapper with Rust 1.100.0 on Alpine, as a stat
 ## Check the bootstrapper
 
 ```bash
-sh tools/zen3/build-test.sh source.tar.gz
+sh tools/tests/build-test.sh source.tar.gz
 ```
 
 The crate-age check runs first, on the host: every crate in `Cargo.lock` must have been released at least 14 days earlier, except the security crates `crate-age-exceptions.toml` names. Then, in the pinned Rust 1.100.0 Alpine image: rustfmt's check, clippy over every target with warnings as errors, the unit tests, and the release build for the musl target, whose binary must come out statically linked. Each step prints `STEP <name> ok` or `STEP <name> FAILED`, and the closing `RESULT rc=0` means every step passed. The work folder is made under `/data`.
@@ -28,8 +28,8 @@ The crate-age check runs first, on the host: every crate in `Cargo.lock` must ha
 ## Test a first boot
 
 ```bash
-sh tools/zen3/first-boot.sh source.tar.gz
-ENGINE=docker CGROUP_MODE=docker sh tools/zen3/first-boot.sh source.tar.gz
+sh tools/tests/first-boot.sh source.tar.gz
+ENGINE=docker CGROUP_MODE=docker sh tools/tests/first-boot.sh source.tar.gz
 ```
 
 The test builds the image and starts it against Ubiquiti's real installer, on a test network of its own. It checks:
@@ -74,7 +74,7 @@ With `SECURITY_REPORTS` set to a folder, the test also scans the running system 
 ## Test a move between builds
 
 ```bash
-sh tools/zen3/migrate.sh source.tar.gz [FROM] [TO]
+sh tools/tests/migrate.sh source.tar.gz [FROM] [TO]
 ```
 
 The test installs `FROM` (default 5.1.42), sets up a local owner and adds a network in UniFi Network, then recreates the container with `TO` (default 6.0.27) over the same appdata. It checks that `TO` starts with no failed unit, that the journal still has a line written on `FROM`, that the owner still signs in, and that UniFi Network still has the network. On `TO` it checks the adopted-device record: that the UOS Server Manager writes it from UniFi Network's database, that a gateway added to the database is recorded as the container stops, and that a start reads the adopted devices from a UniFi Network backup, both waiting in `import` and as the newest automatic backup. Last, a fresh install with that backup in `import` goes through setup's import, which must restore the gateway. INFO lines report the traces of the move from bullseye to trixie.
@@ -84,7 +84,7 @@ The image installs a version older than 6.0.27 only from an address, so `FROM_UR
 ## Test an import from a classic controller
 
 ```bash
-sh tools/zen3/classic-import.sh source.tar.gz [TO] [ROUTE]
+sh tools/tests/classic-import.sh source.tar.gz [TO] [ROUTE]
 ```
 
 The test runs UniFi Network Application 7.2.92 on its own, from a community image pinned by digest, sets up its admin, adds a network and a USG, and has it make a backup. It then starts UniFi OS Server `TO` (default 6.0.27) and restores the backup by `ROUTE`:
@@ -104,11 +104,11 @@ Setup's upload takes a backup only from a signed-in UI account, so `upload` need
 Each of the three tests above builds an image of its own. To build it only once, set `IMAGE` to the same tag for each test:
 
 ```bash
-IMAGE=localhost/unifios:test sh tools/zen3/first-boot.sh source.tar.gz
-IMAGE=localhost/unifios:test sh tools/zen3/classic-import.sh source.tar.gz
+IMAGE=localhost/unifios:test sh tools/tests/first-boot.sh source.tar.gz
+IMAGE=localhost/unifios:test sh tools/tests/classic-import.sh source.tar.gz
 ```
 
-The first test builds the image, the later ones use it, and none of them removes it. A test fails if the tag's image was built from another source. Before you run tests at the same time, build the image with `sh tools/zen3/image.sh source.tar.gz localhost/unifios:test`.
+The first test builds the image, the later ones use it, and none of them removes it. A test fails if the tag's image was built from another source. Before you run tests at the same time, build the image with `sh tools/tests/image.sh source.tar.gz localhost/unifios:test`.
 
 ## Static checks
 
