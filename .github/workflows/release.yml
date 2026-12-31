@@ -3,9 +3,9 @@ name: Release
 # Refreshes, tests and publishes the image. Every day the catalog is read
 # again from Ubiquiti's release posts, and every Monday the tested Debian
 # snapshot is rebuilt too. When either changed, or on a manual run, the
-# refreshed tree is tested on GitHub's Ubuntu runner, then committed,
-# tagged with the date and published. A run that changed nothing publishes
-# nothing.
+# refreshed tree is tested on GitHub's amd64 and arm64 Ubuntu runners, then
+# committed, tagged with the date and published for both. A run that changed
+# nothing publishes nothing.
 on:
   schedule:
     - cron: "17 5 * * *"
@@ -50,12 +50,16 @@ jobs:
           path: catalog/
           retention-days: 7
 
-  # GitHub's own Ubuntu runner tests the refreshed tree, each script in a
-  # folder of its own under the runner's temporary folder.
+  # GitHub's own Ubuntu runners test the refreshed tree, each script in a
+  # folder of its own under the runner's temporary folder. The static checks
+  # and the security scans run on amd64 only.
   test:
     needs: refresh
     if: needs.refresh.outputs.changed == 'true' || github.event_name == 'workflow_dispatch'
-    runs-on: ubuntu-24.04
+    strategy:
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 360
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -73,18 +77,19 @@ jobs:
       - name: Build test
         run: WORK_BASE="$RUNNER_TEMP" sh tools/tests/build-test.sh "$RUNNER_TEMP/source.tar.gz"
       - name: Static checks
+        if: matrix.runner == 'ubuntu-24.04'
         run: WORK_BASE="$RUNNER_TEMP" sh tools/security/static.sh "$RUNNER_TEMP/source.tar.gz"
-      - name: First boot with the security scans
+      - name: First boot, on amd64 with the security scans
         env:
           IMAGE: localhost/unifios:release
-          SECURITY_REPORTS: ${{ runner.temp }}/reports
+          SECURITY_REPORTS: ${{ matrix.runner == 'ubuntu-24.04' && format('{0}/reports', runner.temp) || '' }}
         run: WORK_BASE="$RUNNER_TEMP" sh tools/tests/first-boot.sh "$RUNNER_TEMP/source.tar.gz"
       - name: Classic controller import
         env:
           IMAGE: localhost/unifios:release
         run: WORK_BASE="$RUNNER_TEMP" sh tools/tests/classic-import.sh "$RUNNER_TEMP/source.tar.gz"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: always()
+        if: always() && matrix.runner == 'ubuntu-24.04'
         with:
           name: security-reports
           path: ${{ runner.temp }}/reports
@@ -92,16 +97,11 @@ jobs:
 
   # The release commit has exactly the tree the test ran against: the push
   # fails when the default branch has moved since, and nothing is published.
-  publish:
+  tag:
     needs: [refresh, test]
     runs-on: ubuntu-24.04
-    # The Docker Hub credentials are secrets of this environment.
-    environment: DockerHub
     permissions:
       contents: write
-      packages: write
-    env:
-      DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
     outputs:
       tag: ${{ steps.tag.outputs.tag }}
     steps:
@@ -135,6 +135,30 @@ jobs:
           git push origin "HEAD:refs/heads/$BRANCH" "refs/tags/$tag"
           echo "publishing $tag"
           echo "tag=$tag" >>"$GITHUB_OUTPUT"
+
+  # Each platform's image is built on a runner of its own kind and pushed
+  # without a tag.
+  image:
+    needs: tag
+    strategy:
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            arch: amd64
+          - runner: ubuntu-24.04-arm
+            arch: arm64
+    runs-on: ${{ matrix.runner }}
+    # The Docker Hub credentials are secrets of this environment.
+    environment: DockerHub
+    permissions:
+      contents: read
+      packages: write
+    env:
+      DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.tag.outputs.tag }}
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
       - name: Log in to Docker Hub
         if: env.DOCKERHUB_USERNAME != ''
@@ -152,27 +176,79 @@ jobs:
         id: meta
         uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
         with:
-          images: |
-            name=markusmcnugen/unifios,enable=${{ env.DOCKERHUB_USERNAME != '' }}
-            name=ghcr.io/markusmcnugen/docker-unifios
-          tags: |
-            type=raw,value=${{ steps.tag.outputs.tag }}
-            type=raw,value=latest
-      - name: Build and push
+          images: ghcr.io/markusmcnugen/docker-unifios
+          tags: type=raw,value=${{ needs.tag.outputs.tag }}
+      - name: Build and push by digest
+        id: build
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: .
-          push: true
-          platforms: linux/amd64
-          build-args: UNIFIOS_IMAGE_TAG=${{ steps.tag.outputs.tag }}
-          tags: ${{ steps.meta.outputs.tags }}
+          platforms: linux/${{ matrix.arch }}
+          build-args: UNIFIOS_IMAGE_TAG=${{ needs.tag.outputs.tag }}
           labels: ${{ steps.meta.outputs.labels }}
           provenance: mode=max
           sbom: true
+          outputs: type=image,"name=${{ env.DOCKERHUB_USERNAME != '' && 'markusmcnugen/unifios,' || '' }}ghcr.io/markusmcnugen/docker-unifios",push-by-digest=true,name-canonical=true,push=true
+      - name: The image's digest
+        env:
+          DIGEST: ${{ steps.build.outputs.digest }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/digests"
+          touch "$RUNNER_TEMP/digests/${DIGEST#sha256:}"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: digest-${{ matrix.arch }}
+          path: ${{ runner.temp }}/digests/
+          if-no-files-found: error
+          retention-days: 1
+
+  # Joins both platforms' images under the release's tags.
+  publish:
+    needs: [tag, image]
+    runs-on: ubuntu-24.04
+    environment: DockerHub
+    permissions:
+      contents: write
+      packages: write
+    env:
+      DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+      TAG: ${{ needs.tag.outputs.tag }}
+    outputs:
+      tag: ${{ needs.tag.outputs.tag }}
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: digest-*
+          path: ${{ runner.temp }}/digests
+          merge-multiple: true
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - name: Log in to Docker Hub
+        if: env.DOCKERHUB_USERNAME != ''
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Tag both images as one
+        env:
+          NAMES: ${{ env.DOCKERHUB_USERNAME != '' && 'markusmcnugen/unifios' || '' }} ghcr.io/markusmcnugen/docker-unifios
+        run: |
+          cd "$RUNNER_TEMP/digests"
+          for name in $NAMES; do
+            images=()
+            for digest in *; do images+=("$name@sha256:$digest"); done
+            docker buildx imagetools create -t "$name:$TAG" -t "$name:latest" "${images[@]}"
+            docker buildx imagetools inspect "$name:$TAG"
+          done
       - name: GitHub release for the tag
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: ${{ steps.tag.outputs.tag }}
+          GH_REPO: ${{ github.repository }}
         run: |
           gh release create "$TAG" --verify-tag --title "docker-unifios $TAG" \
             --notes "Changes and known problems are in [CHANGELOG.md](https://github.com/$GITHUB_REPOSITORY/blob/$TAG/CHANGELOG.md). The image is [markusmcnugen/unifios:$TAG](https://hub.docker.com/r/markusmcnugen/unifios/tags) on Docker Hub."

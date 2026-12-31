@@ -9,7 +9,7 @@
 [![Release](https://img.shields.io/github/actions/workflow/status/MarkusMcNugen/docker-unifios/release.yml?label=release&style=flat-square)](https://github.com/MarkusMcNugen/docker-unifios/actions/workflows/release.yml)
 [![Docker pulls](https://img.shields.io/docker/pulls/markusmcnugen/unifios?style=flat-square)](https://hub.docker.com/r/markusmcnugen/unifios)
 [![License: GPL-3.0](https://img.shields.io/badge/license-GPL--3.0-blue.svg?style=flat-square)](https://github.com/MarkusMcNugen/docker-unifios/blob/main/LICENSE)
-[![Platforms](https://img.shields.io/badge/platforms-amd64-informational?style=flat-square)](#platforms)
+[![Platforms](https://img.shields.io/badge/platforms-amd64%20%7C%20arm64-informational?style=flat-square)](#platforms)
 
 **[Documentation](https://wiki.variablyconstant.com/docker-unifios/)** | [Run On Unraid](https://wiki.variablyconstant.com/docker-unifios/how-to/run-on-unraid/) | [Environment variables](https://wiki.variablyconstant.com/docker-unifios/reference/environment-variables/) | [Changelog](https://github.com/MarkusMcNugen/docker-unifios/blob/main/CHANGELOG.md)
 
@@ -65,7 +65,7 @@ Two other UniFi OS Server images are in Unraid's Community Apps. Their own repos
 | An adopted USG | UniFi Network stays below 11, which no longer supports it, and Auto Update for Network is turned off. | Its current images have UniFi Network 11. | Not covered in its docs. |
 | 5.x data on a 6.x build | Moved to where 6.x stores it, as Ubiquiti's installer does. | Linked in place; nothing is moved. | Refused; a backup is restored into new volumes. |
 | Debian security updates | Each build's tested updates, installed before UniFi OS starts. | Ubiquiti's packages as shipped. | Ubiquiti's packages; fixes come with Ubiquiti's releases. |
-| Architectures | Only `linux/amd64`. | Only `linux/amd64`. | Both `linux/amd64` and `linux/arm64`. |
+| Architectures | Both `linux/amd64` and `linux/arm64`. | Only `linux/amd64`. | Both `linux/amd64` and `linux/arm64`. |
 
 ## Versions
 
@@ -130,8 +130,8 @@ The build test runs the crate-age check, rustfmt, clippy with warnings as errors
 
 ## Platforms
 
-- **Images:** `linux/amd64`; the Dockerfile also builds `linux/arm64`, for which Ubiquiti publishes an installer too.
-- **Hosts:** the first-boot test runs on amd64 under rootless Podman and under Docker on Unraid.
+- **Images:** `linux/amd64` and `linux/arm64`.
+- **Hosts:** each release is tested on amd64 and arm64 under rootless Podman. The first-boot test also runs on amd64 under Docker on Unraid.
 
 ## Wiki
 
