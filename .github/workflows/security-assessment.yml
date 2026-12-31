@@ -1,0 +1,30 @@
+# Runs the security assessment of the published image every Wednesday and on a
+# manual run. A failed run stops no release.
+name: Security assessment
+
+on:
+  schedule:
+    - cron: "27 3 * * 3"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# Actions are pinned to commit SHAs.
+jobs:
+  assess:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Assess the published image
+        env:
+          WORK_BASE: ${{ runner.temp }}
+          SECURITY_REPORTS: ${{ runner.temp }}/reports
+        run: bash tools/security/assess.sh docker.io/markusmcnugen/unifios:latest
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: security-assessment
+          path: ${{ runner.temp }}/reports
+          retention-days: 30
