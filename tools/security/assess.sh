@@ -30,6 +30,10 @@ readonly ZAP=ghcr.io/zaproxy/zaproxy:2.17.1@sha256:d0fa70b1d435b883ed66ab97f8b50
 readonly NUCLEI=docker.io/projectdiscovery/nuclei:v3.11.1@sha256:582d5546902e67052097cb2d07296c642d50a1afc5e44623cb038845df9a32eb
 readonly NIKTO=ghcr.io/sullo/nikto:2.6.1@sha256:2ea1d2107af52638445807059f8ae2877b9fb8aed7792771dd1dc1d31c5016dd
 readonly CURL=docker.io/curlimages/curl:8.23.0@sha256:3fb7e13e5d179a845c97d78204f3f1064d1907037f26a3ebf91710571151fd93
+# The threads of ZAP's active scan. Its rule for scripts that write a request
+# into their page opens a browser of about 300 MB for each, and ZAP's default
+# of two threads a processor fills the memory of a host with many processors.
+readonly ZAP_THREADS=8
 # A private range other than docker-openconnect's assessment's 10.89.78.0/24.
 # UniFi OS, the signed-out scan and the owner have fixed addresses; nuclei
 # and nikto take addresses from the start of the range.
@@ -240,7 +244,7 @@ zap() {
         while read -r url; do printf '      - url: "%s"\n        method: GET\n' "$url"; done <"$WORK/seeds"
         printf '  - type: spider\n    parameters:\n      context: %s\n      url: "https://%s/"\n' "$label" "$TARGET"
         printf '  - type: passiveScan-wait\n'
-        printf '  - type: activeScan\n    parameters:\n      context: %s\n' "$label"
+        printf '  - type: activeScan\n    parameters:\n      context: %s\n      threadPerHost: %s\n' "$label" "$ZAP_THREADS"
         printf '  - type: passiveScan-wait\n'
         printf '  - type: report\n    parameters:\n      template: traditional-json\n      reportDir: /zap/wrk\n      reportFile: zap-%s.json\n' "$label"
         printf '  - type: report\n    parameters:\n      template: traditional-html\n      reportDir: /zap/wrk\n      reportFile: zap-%s.html\n' "$label"
@@ -282,6 +286,9 @@ result "$([[ $(status "$answer") == 200 && -n $OWNER_COOKIE && -n $CSRF ]] && ec
     "the owner signs in" "$(status "$answer")${OWNER_COOKIE:+, a session cookie}${CSRF:+ and a CSRF token}"
 answer=$(web "$OWNER_IP" -o /dev/null -w '%{http_code}' -H "Cookie: $OWNER_COOKIE" "https://$TARGET/api/users/self")
 result "$([[ $answer == 200 ]] && echo PASS || echo FAIL)" "the owner's session opens the owner's page" "$answer"
+answer=$(web "$OWNER_IP" -o /dev/null -w '%{http_code} %{redirect_url}' "http://$TARGET/api/users/self")
+result "$([[ $answer == "301 https://$TARGET/api/users/self" ]] && echo PASS || echo FAIL)" \
+    "once set up, UniFi OS redirects HTTP to HTTPS" "$answer"
 
 step "ZAP signed in"
 zap signed-in "$OWNER_IP" "$OWNER_COOKIE" "$CSRF" "${SIGNED_IN_EXCLUDED[@]}"
