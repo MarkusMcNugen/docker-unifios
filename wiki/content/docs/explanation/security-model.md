@@ -22,7 +22,7 @@ The image is `FROM scratch` with two empty folders and the bootstrapper in it, a
 
 - SYS_ADMIN is used once, to make the cgroup tree writable for systemd, then leaves every capability set, the bounding set included. UniFi OS's processes cannot regain it.
 - The other capabilities the quick start adds, NET_ADMIN and NET_RAW, stay with UniFi OS. NET_ADMIN is also what lets the bootstrapper write the firewall.
-- Setuid and setgid bits stay on two programs: sudo, which UniFi OS's services run their helpers through, and D-Bus's activation helper. Every other program in Ubiquiti's image is unpacked without them, and the log names each one. When a Debian update gives a program its bits back, they are cleared again.
+- Setuid and setgid bits stay on two programs: sudo, which UniFi OS's services run their helpers through, and D-Bus's activation helper. Every other program in Ubiquiti's image is unpacked without them, and the log lists each one. When a Debian update sets a program's bits again, they are cleared.
 - Debian's daily apt timers are masked, so the packages in the container change only at an unpack: Ubiquiti's, with the build's tested Debian security updates.
 
 ## The firewall

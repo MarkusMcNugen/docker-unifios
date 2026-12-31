@@ -5,7 +5,7 @@ weight: 5
 
 A backup of the classic UniFi Network application, a `.unf` file, restores into UniFi OS Server during setup or after it. Each way brings back the networks and the adopted devices in the backup; the image's tests restore a backup from UniFi Network 7.2.92 each way. Ubiquiti's [Backups and Migration in UniFi](https://help.ui.com/hc/en-us/articles/360008976393-Backups-and-Migration-in-UniFi) shows where the classic application downloads its backup.
 
-Put the backup in the appdata volume's `import` folder before the container's first start, `/mnt/user/appdata/unifios/import` on Unraid, or name it with `UNIFIOS_IMPORT_FILE` ([Environment Variables](../../reference/environment-variables/)). The start reads the devices the backup has adopted, and while they include a USG, or another gateway UniFi Network 11 no longer supports, installs a build whose UniFi Network still supports it ([How To Choose A Version](../choose-a-version/#keep-a-usg-supported)).
+Put the backup in the appdata volume's `import` folder before the container's first start, `/mnt/user/appdata/unifios/import` on Unraid, or set `UNIFIOS_IMPORT_FILE` to its path ([Environment Variables](../../reference/environment-variables/)). The start reads the devices the backup has adopted, and while they include a USG, or another gateway UniFi Network 11 no longer supports, installs a build whose UniFi Network still supports it ([How To Choose A Version](../choose-a-version/#keep-a-usg-supported)).
 
 ## During setup, with a UI account
 
@@ -15,7 +15,7 @@ Put the backup in the appdata volume's `import` folder before the container's fi
 
 The backup's own administrators do not become UniFi OS accounts.
 
-Setup's first page also offers **Restore From Backup**, which signs in to a UI account and lists the backups that account keeps in the cloud. Its upload link takes a `.unf` file, and UniFi OS refuses the upload until a UI account is signed in.
+Setup's first page also offers **Restore From Backup**, which signs in to a UI account and lists that account's cloud backups. Its upload link takes a `.unf` file, and UniFi OS refuses the upload until a UI account is signed in.
 
 ## After setup, with any account
 
